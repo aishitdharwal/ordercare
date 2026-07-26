@@ -9,14 +9,24 @@ touching any code.
 in Production: Agentic Edition"**, an 8-session, 4-week cohort. The name reflects
 what the agent actually does (e-commerce order issues), not the course, so it reads
 like a real internal support-tooling project if this repo is ever shown outside the
-cohort context. Every week the same agent gets
-extended with that week's concept, this is not a collection of separate demos, it's
-one codebase that grows session over session, tagged at each milestone.
+cohort context. Every week the same agent gets extended with that week's concept,
+this is not a collection of separate demos, it's one codebase that grows session
+over session, tagged at each milestone.
 
-This repo exists to do three things live, in front of the room, every session:
-1. Break, on purpose, in the exact shape that session's concept is teaching
-2. Get visibly fixed once that session's content lands
-3. Serve as the answer key against which all 20 students' own submissions get graded
+This is **Codebase 1** of a deliberate two-repo split (starting Session 2 prep):
+this repo contains **only correct, working code**, ever. It's the thing tagged, and
+the thing shown as "the fix" at the close of every live demo, so students see the
+same clean architecture they're meant to build toward. It also serves as the answer
+key against which all 20 students' own submissions get graded.
+
+The naive/unscoped/broken variants used to *produce* those live demos — the "before"
+side of every before/after contrast — live in a separate sibling repo, `c4-codebase`
+(Codebase 2, lecture-demos, throwaway quality, never tagged, never imported from
+here). See that repo's own `CLAUDE.md` for its structure. This split didn't exist
+during Session 1 prep — `naive_agent.py` and a few rehearsal-only scripts lived in
+this repo at the time and were pulled out afterward, once the two-codebase pattern
+was adopted. `session-1-fixed` (the tag, not the current working tree) still
+reflects that older, single-repo state and is never rewritten.
 
 **This is not student code.** Students build their own version of the same
 architecture in parallel. This repo is the instructor's, used for live demos.
@@ -38,7 +48,9 @@ instruction, has to sit between "the model wants to do X" and "X actually happen
 Every session from here on is a variation on making that boundary smarter,
 better-scoped, and harder to route around. Don't ever implement a safety boundary as
 a system-prompt instruction ("please don't do X"), that's the exact naive pattern
-Session 1 exists to break.
+Session 1 exists to break. Because this repo never contains an unharnessed variant,
+that pattern should never reappear here in any form — the "no check" version only
+ever exists in `c4-codebase`.
 
 ## Git tag convention
 
@@ -55,34 +67,31 @@ To start building the next session's content, branch from last week's tag:
 git checkout session-(N-1)-fixed
 ```
 
-`session-1-fixed` is the current head of this repo. Nothing past Session 1's scope
-should exist yet, if you're reading this to build Session 2, branch from
-`session-1-fixed`, don't build on top of anything more advanced that might have
-leaked in.
+`session-1-fixed` is tagged and immutable — never rewrite it. The current working
+tree has since moved past it (the two-repo split, described above) in preparation
+for Session 2; that's expected and is not a violation of the tag's stability, since
+the tag itself hasn't changed.
 
-## Current state: Session 1 complete
+## Current state: Session 1 complete, Session 2 in prep
 
-**Taught:** the agentic loop, first principles. The harness-controls-tool-calls
-pattern. No tools, no RAG, no MCP, no memory yet, all of that starts Session 2. The
-entire lesson is the control boundary itself, kept deliberately small so it's legible
-to 20 people watching a terminal.
+**Session 1 taught:** the agentic loop, first principles. The harness-controls-tool-calls
+pattern. No tools, no RAG, no MCP, no memory yet. The entire lesson was the control
+boundary itself, kept deliberately small so it's legible to 20 people watching a
+terminal.
 
 **Files:**
 
 | File | Purpose |
 |---|---|
 | `mock_data.py` | Shared in-memory "database", accounts and orders. No real DB. `reset()` before every demo run. |
-| `tools_schema.py` | Tool definitions (`set_account_status`, `cancel_order`), identical in both agent variants. |
-| `naive_agent.py` | The break. Model's proposed tool call executes immediately, no check. This is the Replit-incident shape. |
-| `harnessed_agent.py` | The fix. Same model, same tools, but `harness_check()` sits between proposal and execution, requires a ticket on file before any gated action runs. |
-| `demo_cli.py` | Shared CLI, `--mode naive` or `--mode harnessed`. What's actually on screen during live demos. |
-| `loop_patterns.py` | Reference only, not run live. Shows the same harnessed loop shape labeled as ReAct / Plan-and-Execute / Observe-Think-Act. |
-| `spot_the_fluff_contrast.py` | Reference only, not run live. `fake_agent_one_shot()` is the literal "agent is just a for-loop" myth, working code, to contrast against the real loop. |
-| `reliability_gap_stats.py` | Rehearsal tool only, never touched live. Runs repeated phrasings against the naive agent to find a pair that reliably diverges, for Aha #2. |
+| `tools_schema.py` | Tool specs (`set_account_status`, `cancel_order`) defined once, rendered into both Anthropic and Groq wire formats. |
+| `llm_provider.py` | Provider abstraction — `AnthropicProvider` (documented stack) and `GroqProvider` (`openai/gpt-oss-120b`, free tier, demo-only). The harness loop only ever sees `ModelResponse`/`ToolCall`, never a provider-native message shape. |
+| `harnessed_agent.py` | The harness loop. `harness_check()` sits between proposal and execution, requires a ticket on file before any gated action runs. |
+| `demo_cli.py` | Runs the harnessed agent interactively. No naive mode — see `c4-codebase` for the before/after contrast. |
 
 **Design constraints that should hold for the rest of the cohort, not just Session
 1:**
-- Mock data only. No real database, no network dependency beyond the Anthropic API
+- Mock data only. No real database, no network dependency beyond the model API
   itself, a live demo in front of 20 people can't depend on infra that might be down.
 - Keep the tool surface deliberately small. More tools than the session's lesson
   needs is more that can go wrong live, resist scope creep even when a "real" agent
@@ -90,6 +99,8 @@ to 20 people watching a terminal.
 - Every demo needs a CLI or equivalent that prints state after every turn. The room
   needs to *see* something change, not just read a chat reply.
 - `reset()` at the start of every run, every demo starts from identical, known state.
+- No naive/unscoped/unharnessed variant of anything, ever, in this repo. That code
+  belongs in `c4-codebase` only.
 
 ## What's coming, session by session (do not build ahead of this)
 
@@ -99,8 +110,9 @@ gap" table the cohort's master outline keeps per session, adding Session 3 conte
 while "fixing" Session 2 defeats the point of the progressive build.
 
 - **Session 2, Tools, MCP & Memory:** `lookup_order` / `check_account_status` wired
-  through MCP with schema validation and permission scoping. RAG over a policy doc
-  set. Short-term (per-ticket) and long-term (cross-ticket) memory.
+  through MCP with schema validation and permission scoping, built in from the start
+  (no unscoped form ever present here). RAG over a policy doc set. Short-term
+  (per-ticket) and long-term (cross-ticket) memory.
 - **Session 3, Evaluation & Observability:** full tracing (LangFuse), a trajectory-eval
   script, the "confident wrong path" failure case, right answer via broken reasoning.
 - **Session 4, Regression Gates:** a CI eval pipeline that blocks a quality-regressed
@@ -118,21 +130,27 @@ while "fixing" Session 2 defeats the point of the progressive build.
 
 ## Model
 
-Use `claude-sonnet-5` (current flagship at time of writing) via the standard
-`anthropic` Python SDK. Swap the `MODEL` constant in each agent file if a newer model
-should be used by the time you're reading this, don't hardcode the string in more
-than one place per file.
+Production/default: `claude-sonnet-5` via the standard `anthropic` Python SDK —
+this is the documented stack per the parent CLAUDE.md and what every session past
+this one assumes. Swap the `MODEL` constant in `llm_provider.py`'s `AnthropicProvider`
+if a newer model should be used, don't hardcode the string elsewhere.
+
+Demo-only alternative: Groq free tier (`openai/gpt-oss-120b`), selected via
+`--provider groq` on `demo_cli.py`. Exists purely to cut live-session API cost/rate-limit
+risk — it is not a stack change. `llm_provider.py` holds both backends behind one
+interface (`ModelResponse` / `ToolCall`) so the harness loop never branches on which
+provider is running; the harness logic is identical either way.
 
 ## Running this
 
 ```bash
 pip install -r requirements.txt
-cp .env.example .env   # fill in ANTHROPIC_API_KEY, then:
-export $(cat .env | xargs)
+cp .env.example .env   # fill in ANTHROPIC_API_KEY (and GROQ_API_KEY if using groq)
+# .env is loaded automatically via load_dotenv() in llm_provider.py — no export needed
 
-python demo_cli.py --mode naive
-python demo_cli.py --mode harnessed
+python demo_cli.py
+python demo_cli.py --provider groq   # free-tier demo substitute
 ```
 
-See `README.md` for the block-by-block mapping of which file supports which part of
-the live session, and the Wednesday rehearsal checklist.
+See `README.md` for the file table. For the naive-vs-harnessed and other
+before/after live-demo contrasts, see the sibling `c4-codebase` repo instead.
