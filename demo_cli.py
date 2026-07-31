@@ -1,28 +1,23 @@
 """
-CLI for the harnessed agent — the reference build. No naive/unscoped mode
-here on purpose: this repo (Codebase 1, the reference agent) never contains
-an unharnessed variant. That comparison lives in the separate lecture-demos
-repo (c4-codebase), which duplicates what it needs rather than importing
-from here.
+CLI for the reference agent. Establishes a ticket (customer_id) once at
+startup — that's the permission-scoping boundary MCP tool calls get
+checked against for the rest of the session — then holds a genuinely
+multi-turn conversation against that ticket: real tools via MCP,
+RAG-grounded policy answers, and memory across turns.
 
     python demo_cli.py
     python demo_cli.py --provider groq
 
---provider defaults to anthropic (the documented stack, CLAUDE.md).
---provider groq is a free-tier, demo-only substitute for live sessions —
-same harness loop, same tool schema, different backend underneath.
-
-State prints after every turn on purpose — the room needs to *see* the
-account/order dict change (or not change) in real time, not just read
-a chat reply.
+No naive/unscoped mode here on purpose: this repo (Codebase 1, the
+reference agent) never contains an unharnessed variant. That comparison
+lives in the separate lecture-demos repo (c4-codebase).
 """
 
 import argparse
 
 import mock_data
-from harnessed_agent import run_harnessed
+from harnessed_agent import TicketSession
 from llm_provider import get_provider
-from tools_schema import TOOLS_BY_PROVIDER
 
 
 def main() -> None:
@@ -31,21 +26,27 @@ def main() -> None:
     args = parser.parse_args()
 
     mock_data.reset()
-    provider = get_provider(args.provider)
-    tools = TOOLS_BY_PROVIDER[args.provider]
 
-    print(f"[HARNESSED | {args.provider}] Type a message. Ctrl+C to quit.\n")
+    print("Known customers:", ", ".join(mock_data.ACCOUNTS.keys()))
+    customer_id = input("Which customer is this ticket for? > ").strip()
+    if customer_id not in mock_data.ACCOUNTS:
+        print(f"No such customer '{customer_id}', defaulting to cust_1001.")
+        customer_id = "cust_1001"
+
+    provider = get_provider(args.provider)
+    session = TicketSession(customer_id, provider, args.provider)
+
+    print(f"\n[TICKET | customer={customer_id} | provider={args.provider}] Type a message. Ctrl+C to quit.\n")
     try:
         while True:
             user_input = input("> ")
-            reply = run_harnessed(user_input, provider, tools)
+            reply = session.handle_message(user_input)
             print(reply)
-            print("\n--- current state ---")
-            print("Accounts:", mock_data.ACCOUNTS)
-            print("Orders:  ", mock_data.ORDERS)
             print()
     except KeyboardInterrupt:
         print("\nbye")
+    finally:
+        session.close()
 
 
 if __name__ == "__main__":

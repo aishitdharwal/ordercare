@@ -72,22 +72,52 @@ tree has since moved past it (the two-repo split, described above) in preparatio
 for Session 2; that's expected and is not a violation of the tag's stability, since
 the tag itself hasn't changed.
 
-## Current state: Session 1 complete, Session 2 in prep
+## Current state: Session 1 + Session 2 complete (Assignment 1 scope)
 
 **Session 1 taught:** the agentic loop, first principles. The harness-controls-tool-calls
-pattern. No tools, no RAG, no MCP, no memory yet. The entire lesson was the control
-boundary itself, kept deliberately small so it's legible to 20 people watching a
-terminal.
+pattern, kept deliberately small so it's legible to 20 people watching a terminal.
+
+**Session 2 taught:** real tools behind MCP (schema validation + permission scoping),
+RAG over a policy doc set, short-term and long-term memory. This is also the full
+scope of Assignment 1 (`S2/assignment-1-brief.md`) — the bar was "does it actually
+work end to end on real (mock) data, with the harness deciding what's allowed to run."
+
+**The tool surface changed.** Session 1's `set_account_status` / `cancel_order` were
+generic placeholder tools used only to teach the harness pattern abstractly — they
+were never the flagship project's real tools (the parent CLAUDE.md's fixed tool list
+is `lookup_order`, `check_account_status`, `issue_refund`). They're retired from the
+working tree now that the real tools exist; `session-1-fixed` stays frozen with them,
+untouched. `issue_refund` isn't built yet — it's gated behind HITL/guardrails,
+Session 7.
 
 **Files:**
 
 | File | Purpose |
 |---|---|
-| `mock_data.py` | Shared in-memory "database", accounts and orders. No real DB. `reset()` before every demo run. |
-| `tools_schema.py` | Tool specs (`set_account_status`, `cancel_order`) defined once, rendered into both Anthropic and Groq wire formats. |
+| `mock_data.py` | Shared in-memory "database" — 4 customers (active/flagged/suspended), 8 orders, and a prior-ticket-history store keyed by customer_id. `reset()` before every run. |
+| `mcp_server.py` | Real MCP server (FastMCP, stdio transport) exposing `lookup_order` / `check_account_status`. Schema validation comes free from type hints (a malformed call never reaches the function body). Permission scoping is hand-written: each tool checks the requested order/account's customer_id against `ORDERCARE_CUSTOMER_ID`, set in the server's environment at launch — never trusted from anything the model says. |
+| `mcp_client.py` | Sync wrapper around the MCP SDK's async stdio client. One `MCPToolClient` per ticket, launches `mcp_server.py` as a subprocess scoped to that ticket's customer_id. Tool schemas (Anthropic/Groq wire formats) are derived from the live server's `list_tools()`, not hand-written — the two sides can't drift out of sync. Implementation note: the whole session (connect → serve calls → close) runs as one coroutine on a background thread, because the SDK's anyio task groups require enter/exit in the same asyncio task; separate `run_until_complete()` calls per operation broke that. |
+| `policy_docs/` | 7 short markdown docs, each with a specific number (day counts, fees, percentages) — vague docs make grounding unverifiable. One realistic topic (customs fees) is deliberately uncovered, for the honest-gap requirement. |
+| `retriever.py` | Chroma (`EphemeralClient`, rebuilt fresh every run) + `sentence-transformers` (`all-MiniLM-L6-v2`). Prints which doc(s) were used and their cosine distance for every query. `HONEST_GAP_DISTANCE = 0.65`, tuned empirically — 0.9 let the customs-fees question retrieve an irrelevant doc anyway; 0.65 cleanly separated 4 covered vs. 2 uncovered test questions. |
 | `llm_provider.py` | Provider abstraction — `AnthropicProvider` (documented stack) and `GroqProvider` (`openai/gpt-oss-120b`, free tier, demo-only). The harness loop only ever sees `ModelResponse`/`ToolCall`, never a provider-native message shape. |
-| `harnessed_agent.py` | The harness loop. `harness_check()` sits between proposal and execution, requires a ticket on file before any gated action runs. |
-| `demo_cli.py` | Runs the harnessed agent interactively. No naive mode — see `c4-codebase` for the before/after contrast. |
+| `harnessed_agent.py` | `TicketSession` — the harness. Tool calls are dispatched through `mcp_client`, never executed directly; that protocol boundary (schema + permission checks, both server-side) *is* the harness for these two tools. RAG context is injected per-turn only, never persisted into `self.messages` (see pitfall below). Long-term memory (prior tickets) is folded into the system prompt once, at construction. |
+| `demo_cli.py` | Runs the agent interactively. Prompts for a customer_id once at startup (the ticket-scoping boundary), then holds a real multi-turn conversation. No naive mode — see `c4-codebase` for the before/after contrast. |
+
+**A pitfall worth knowing if you touch `harnessed_agent.py`:** the first version of
+`TicketSession` baked the retrieved RAG context permanently into `self.messages`
+history. On Groq (`gpt-oss-120b`) this made the model treat every past retrieval as
+a still-open item, and it started re-answering *every* prior topic on *every* new
+turn — a growing recap that got longer each reply. Fix: RAG context is sent to the
+model for that turn only (via a separate `working` messages list built fresh each
+call), while `self.messages` — the persisted short-term memory — only ever stores
+the raw question and the final replies. Verified against 7 scenarios after the fix:
+each turn now answers only what was asked.
+
+Also: `mcp_client.call_tool()` doesn't raise on a permission/validation rejection —
+per MCP semantics, that's a normal tool result with `isError=True`, returned as an
+`"Error: ..."` string, not a Python exception. The harness prints `[MCP] rejected
+...` by checking for that prefix, not by catching an exception — an earlier version
+only logged on actual exceptions and silently missed every real rejection.
 
 **Design constraints that should hold for the rest of the cohort, not just Session
 1:**
@@ -96,8 +126,9 @@ terminal.
 - Keep the tool surface deliberately small. More tools than the session's lesson
   needs is more that can go wrong live, resist scope creep even when a "real" agent
   would obviously want more.
-- Every demo needs a CLI or equivalent that prints state after every turn. The room
-  needs to *see* something change, not just read a chat reply.
+- Every demo needs a CLI or equivalent that prints state/reasoning after every turn.
+  The room needs to *see* something happen (a tool call, a rejection, a retrieved
+  doc), not just read a chat reply.
 - `reset()` at the start of every run, every demo starts from identical, known state.
 - No naive/unscoped/unharnessed variant of anything, ever, in this repo. That code
   belongs in `c4-codebase` only.
@@ -109,10 +140,6 @@ session's code should only contain that session's concept, per the "built so far
 gap" table the cohort's master outline keeps per session, adding Session 3 content
 while "fixing" Session 2 defeats the point of the progressive build.
 
-- **Session 2, Tools, MCP & Memory:** `lookup_order` / `check_account_status` wired
-  through MCP with schema validation and permission scoping, built in from the start
-  (no unscoped form ever present here). RAG over a policy doc set. Short-term
-  (per-ticket) and long-term (cross-ticket) memory.
 - **Session 3, Evaluation & Observability:** full tracing (LangFuse), a trajectory-eval
   script, the "confident wrong path" failure case, right answer via broken reasoning.
 - **Session 4, Regression Gates:** a CI eval pipeline that blocks a quality-regressed
@@ -152,5 +179,7 @@ python demo_cli.py
 python demo_cli.py --provider groq   # free-tier demo substitute
 ```
 
-See `README.md` for the file table. For the naive-vs-harnessed and other
-before/after live-demo contrasts, see the sibling `c4-codebase` repo instead.
+Prompts for a customer_id at startup (try `cust_1001`), then holds a multi-turn
+conversation scoped to that ticket. See `README.md` for sample scenarios and the
+full file table. For the naive-vs-harnessed and other before/after live-demo
+contrasts, see the sibling `c4-codebase` repo instead.
