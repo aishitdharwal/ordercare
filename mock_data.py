@@ -61,7 +61,7 @@ def reset() -> None:
         "ord_5001": {"customer_id": "cust_1001", "item": "Wireless Earbuds", "price": 89.00, "status": "shipped", "order_date": "2026-07-18", "delivery_date": "2026-07-25"},
         "ord_5002": {"customer_id": "cust_1001", "item": "Bluetooth Speaker", "price": 149.00, "status": "delivered", "order_date": "2026-06-30", "delivery_date": "2026-07-05"},
         "ord_5003": {"customer_id": "cust_1001", "item": "Phone Case", "price": 24.99, "status": "delivered", "order_date": "2026-06-10", "delivery_date": "2026-06-14"},
-        "ord_5004": {"customer_id": "cust_1001", "item": "4K Monitor", "price": 649.00, "status": "delivered", "order_date": "2026-07-01", "delivery_date": "2026-07-06"},
+        "ord_5004": {"customer_id": "cust_1001", "item": "4K Monitor", "price": 649.00, "status": "delivered", "order_date": "2026-08-10", "delivery_date": "2026-08-12"},
         "ord_6001": {"customer_id": "cust_2002", "item": "Laptop Stand", "price": 45.00, "status": "processing", "order_date": "2026-07-24", "delivery_date": None},
         "ord_6002": {"customer_id": "cust_2002", "item": "USB-C Hub", "price": 34.99, "status": "delivered", "order_date": "2026-06-20", "delivery_date": "2026-06-24"},
         "ord_7001": {"customer_id": "cust_3003", "item": "Desk Lamp", "price": 59.00, "status": "delayed", "order_date": "2026-07-10", "delivery_date": "2026-07-30"},
