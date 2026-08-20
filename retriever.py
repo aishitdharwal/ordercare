@@ -29,9 +29,15 @@ HONEST_GAP_DISTANCE = 0.65
 class PolicyRetriever:
     def __init__(self):
         self._client = chromadb.EphemeralClient()
-        embed_fn = embedding_functions.SentenceTransformerEmbeddingFunction(model_name=EMBEDDING_MODEL)
-        self._collection = self._client.get_or_create_collection(name="policy_docs", embedding_function=embed_fn)
+        self._embed_fn = embedding_functions.SentenceTransformerEmbeddingFunction(model_name=EMBEDDING_MODEL)
+        self._collection = self._client.get_or_create_collection(name="policy_docs", embedding_function=self._embed_fn)
         self._load_docs()
+
+    def embed(self, text: str) -> list[float]:
+        """Exposes the same embedding space retrieval itself uses, so
+        cache/semantic_cache.py's similarity check reflects real retrieval
+        semantics instead of a second, inconsistent embedding model."""
+        return self._embed_fn([text])[0]
 
     def _load_docs(self) -> None:
         paths = sorted(glob.glob(os.path.join(POLICY_DOCS_DIR, "*.md")))

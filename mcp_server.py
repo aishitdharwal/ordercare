@@ -20,6 +20,9 @@ import os
 from mcp.server.fastmcp import FastMCP
 
 import mock_data
+from guardrails.policy import check_refund_authorization
+from hitl.approval_gate import ApprovalGate, JSONFileApprovalStore
+from schemas import RefundDecision
 
 # This runs as its own subprocess (spawned fresh per ticket by mcp_client.py),
 # so it never inherits the reset() a caller like demo_cli.py runs in *its own*
@@ -33,6 +36,14 @@ mock_data.reset()
 mcp = FastMCP("ordercare-tools")
 
 AUTHORIZED_CUSTOMER_ID = os.environ.get("ORDERCARE_CUSTOMER_ID")
+
+# File-backed, not in-memory — this process exits at the end of every ticket
+# (mcp_client.py spawns it fresh per session), so a pending approval has to
+# survive past this process for hitl_cli.py (run by a human, in a separate
+# process/terminal) to ever see it, and for a LATER ticket turn to resume it.
+# See hitl/approval_gate.py's JSONFileApprovalStore docstring.
+_APPROVAL_STORE_PATH = os.path.join(os.path.dirname(__file__), ".hitl_store.json")
+_gate = ApprovalGate(store=JSONFileApprovalStore(_APPROVAL_STORE_PATH))
 
 
 @mcp.tool()
@@ -60,6 +71,58 @@ def check_account_status(customer_id: str) -> dict:
         raise ValueError(f"No such customer: '{customer_id}'")
     order_ids = [oid for oid, o in mock_data.ORDERS.items() if o["customer_id"] == customer_id]
     return {**account, "order_ids": order_ids}
+
+
+@mcp.tool()
+def issue_refund(order_id: str, amount: float, reason: str) -> str:
+    """Issue a refund for an order. Amounts within policy on an active
+    account execute immediately; over-threshold or flagged-account requests
+    are queued for human approval instead of executing (see
+    guardrails/policy.py, hitl/approval_gate.py)."""
+    order = mock_data.get_order(order_id)
+    if order is None:
+        raise ValueError(f"No such order: '{order_id}'")
+    if order["customer_id"] != AUTHORIZED_CUSTOMER_ID:
+        raise PermissionError(f"order {order_id} does not belong to customer on this ticket")
+
+    # The policy boundary sits HERE — between the model's proposed action
+    # (issue_refund got called at all) and the action actually executing.
+    # Same non-negotiable "harness decides, not the model" pattern as
+    # Session 1, one layer further out.
+    result = check_refund_authorization(AUTHORIZED_CUSTOMER_ID, order_id, amount)
+    if not result.allowed:
+        raise PermissionError(f"refund denied: {result.reason}")
+
+    decision = RefundDecision(order_id=order_id, customer_id=AUTHORIZED_CUSTOMER_ID, amount=amount, reason=reason)
+
+    if result.requires_approval:
+        action = _gate.request_approval(decision)
+        return (
+            f"PENDING_APPROVAL: refund of {amount} for {order_id} requires human review "
+            f"({result.reason}). action_id={action.action_id}, expires_at={action.expires_at.isoformat()}. "
+            f"Tell the customer their refund is under review and will be processed once approved."
+        )
+
+    mock_data.apply_refund(order_id, amount)
+    return f"Refund of {amount} issued for {order_id}: {reason}"
+
+
+@mcp.tool()
+def resume_refund(action_id: str) -> str:
+    """Check on / complete a previously-requested refund approval. Call
+    this when a customer asks about a refund that was pending review. Only
+    executes if a human has approved it (via hitl_cli.py) since it was
+    requested, and re-validates the order hasn't changed in the meantime."""
+    action = _gate.store.get(action_id)
+    if action is None:
+        raise ValueError(f"no such pending action: {action_id}")
+    if action.customer_id != AUTHORIZED_CUSTOMER_ID:
+        raise PermissionError("action does not belong to customer on this ticket")
+
+    should_execute, message = _gate.resume(action_id)
+    if should_execute:
+        mock_data.apply_refund(action.order_id, action.payload.amount)
+    return message
 
 
 if __name__ == "__main__":

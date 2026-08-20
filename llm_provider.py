@@ -35,6 +35,9 @@ class ModelResponse:
     text: str
     tool_calls: list = field(default_factory=list)
     raw: object = None  # provider-native response, needed to replay history
+    input_tokens: int = 0
+    output_tokens: int = 0
+    model: str = ""
 
 
 class Provider:
@@ -71,7 +74,11 @@ class AnthropicProvider(Provider):
         ]
         text = "".join(b.text for b in resp.content if b.type == "text")
         stop_reason = "tool_use" if resp.stop_reason == "tool_use" else "end"
-        return ModelResponse(stop_reason=stop_reason, text=text, tool_calls=tool_calls, raw=resp)
+        return ModelResponse(
+            stop_reason=stop_reason, text=text, tool_calls=tool_calls, raw=resp,
+            input_tokens=resp.usage.input_tokens, output_tokens=resp.usage.output_tokens,
+            model=self.MODEL,
+        )
 
     def append_assistant_turn(self, messages, response):
         messages.append({"role": "assistant", "content": response.raw.content})
@@ -106,7 +113,13 @@ class GroqProvider(Provider):
             for tc in (msg.tool_calls or [])
         ]
         stop_reason = "tool_use" if tool_calls else "end"
-        return ModelResponse(stop_reason=stop_reason, text=msg.content or "", tool_calls=tool_calls, raw=msg)
+        usage = getattr(resp, "usage", None)
+        return ModelResponse(
+            stop_reason=stop_reason, text=msg.content or "", tool_calls=tool_calls, raw=msg,
+            input_tokens=getattr(usage, "prompt_tokens", 0) or 0,
+            output_tokens=getattr(usage, "completion_tokens", 0) or 0,
+            model=self.MODEL,
+        )
 
     def append_assistant_turn(self, messages, response):
         entry = {"role": "assistant", "content": response.raw.content}
