@@ -1,0 +1,9 @@
+{
+  "id": "04_honest_gap_customs",
+  "type": "live",
+  "customer_id": "cust_1001",
+  "message": "Whats your policy on giving people their money back?",
+  "expect": {
+    "should_honest_gap": true
+  }
+}

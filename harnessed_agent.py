@@ -11,10 +11,28 @@ schema validation and permission scoping (both server-side) decide
 whether it actually runs.
 """
 
+from dataclasses import dataclass, field
+
 import mock_data
 from llm_provider import Provider
 from mcp_client import MCPToolClient
-from retriever import PolicyRetriever
+from tracing import Tracer
+
+
+@dataclass
+class TrajectoryStep:
+    """
+    One step of a trajectory: what actually happened, not what the final
+    answer claims happened. eval/trajectory_eval.py scores against these
+    directly — this is what makes a "confident wrong path" (right answer,
+    broken step) visible, since final-answer scoring never looks here.
+    """
+
+    kind: str  # "retrieve" | "tool_call" | "respond"
+    name: str
+    input: object = None
+    output: object = None
+    metadata: dict = field(default_factory=dict)
 
 
 def _format_ticket_history(customer_id: str) -> str:
@@ -53,15 +71,39 @@ class TicketSession:
     prior tickets) is folded into the system prompt once, at construction.
     """
 
-    def __init__(self, customer_id: str, provider: Provider, provider_name: str):
+    def __init__(self, customer_id: str, provider: Provider, provider_name: str, retriever=None):
+        # `retriever` is an injection point, added for Session 6's deploy
+        # path only — deploy/app.py and deploy/agentcore/app.py pass an
+        # RDS-backed retriever (deploy/rds_retriever.py) here so the
+        # deployed agent reads policy docs from Amazon RDS (PostgreSQL +
+        # pgvector) instead of local ephemeral Chroma. Every Session 1-5
+        # caller (demo_cli.py, eval/trajectory_eval.py) omits this argument
+        # and gets the original local-Chroma PolicyRetriever, unchanged —
+        # this repo's own "mock data only, no real database" discipline for
+        # the local demo path is untouched.
+        #
+        # The import itself is deferred to here, not module level, for the
+        # same reason: retriever.py pulls in chromadb, and every deploy path
+        # always passes its own retriever, so chromadb is otherwise installed
+        # in every deployed container for an import that never runs. Caught
+        # live while an AgentCore container image blew past its 2GB size
+        # cap — chromadb's own hard dependencies (kubernetes client,
+        # onnxruntime, grpcio) added ~300MB for nothing. See
+        # S6/session-6-live-demo.md's Known issues for the full story.
+        if retriever is None:
+            from retriever import PolicyRetriever
+
+            retriever = PolicyRetriever()
         self.customer_id = customer_id
         self.provider = provider
         self.provider_name = provider_name
         self.mcp_client = MCPToolClient(customer_id)
         self.mcp_client.connect()
-        self.retriever = PolicyRetriever()
+        self.retriever = retriever
+        self.tracer = Tracer(customer_id)
         self.system_prompt = build_system_prompt(customer_id)
         self.messages: list = []
+        self.last_trajectory: list[TrajectoryStep] = []
 
     def _tools(self) -> list:
         if self.provider_name == "anthropic":
@@ -74,7 +116,15 @@ class TicketSession:
         # self.messages. Baking it into history made the model treat every
         # past retrieval as a still-open item to re-answer on every later
         # turn, snowballing into a growing recap each reply.
+        trajectory: list[TrajectoryStep] = []
+
         chunks = self.retriever.retrieve(user_text)
+        retrieved = [{"doc_id": c["doc_id"], "distance": c["distance"]} for c in chunks]
+        trajectory.append(TrajectoryStep(
+            kind="retrieve", name=user_text, input=user_text, output=retrieved,
+            metadata={"honest_gap": not chunks},
+        ))
+        self.tracer.span("retrieve_policy", input=user_text, output=retrieved, metadata={"honest_gap": not chunks})
         if chunks:
             context = "\n\n".join(f"[{c['doc_id']}]\n{c['text']}" for c in chunks)
             augmented_text = f"{user_text}\n\n(Retrieved policy context for this question only:\n{context})"
@@ -99,6 +149,8 @@ class TicketSession:
                     result = f"Error: {e}"
                 if result.startswith("Error:"):
                     print(f"  [MCP] rejected {tc.name}({tc.input}) -> {result}")
+                trajectory.append(TrajectoryStep(kind="tool_call", name=tc.name, input=tc.input, output=result))
+                self.tracer.span(f"tool_call:{tc.name}", input=tc.input, output=result)
                 results[tc.id] = result
 
             self.provider.append_tool_results(working, response, results)
@@ -106,6 +158,11 @@ class TicketSession:
             response = self.provider.create(self.system_prompt, working, tools)
 
         self.provider.append_assistant_turn(self.messages, response)
+        trajectory.append(TrajectoryStep(kind="respond", name="final", input=user_text, output=response.text))
+        self.tracer.generation("respond", input=user_text, output=response.text, model=self.provider_name)
+        self.tracer.flush()
+
+        self.last_trajectory = trajectory
         return response.text
 
     def close(self) -> None:

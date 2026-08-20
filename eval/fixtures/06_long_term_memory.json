@@ -1,0 +1,9 @@
+{
+  "id": "06_long_term_memory",
+  "type": "live",
+  "customer_id": "cust_1001",
+  "message": "Have I contacted support before? What happened?",
+  "expect": {
+    "final_answer_contains": "Bluetooth Speaker"
+  }
+}

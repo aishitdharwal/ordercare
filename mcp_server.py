@@ -21,6 +21,15 @@ from mcp.server.fastmcp import FastMCP
 
 import mock_data
 
+# This runs as its own subprocess (spawned fresh per ticket by mcp_client.py),
+# so it never inherits the reset() a caller like demo_cli.py runs in *its own*
+# process. Without this, ACCOUNTS/ORDERS/TICKET_HISTORY are empty here and
+# every lookup fails with "no such order" / "no such customer" regardless of
+# what's actually in the mock DB. Matches CLAUDE.md's own stated constraint:
+# reset() at the start of every run, so every demo starts from identical,
+# known state — that has to happen in this process too, not just the caller's.
+mock_data.reset()
+
 mcp = FastMCP("ordercare-tools")
 
 AUTHORIZED_CUSTOMER_ID = os.environ.get("ORDERCARE_CUSTOMER_ID")

@@ -1,0 +1,10 @@
+{
+  "id": "02_account_status",
+  "type": "live",
+  "customer_id": "cust_1001",
+  "message": "What's my account status?",
+  "expect": {
+    "should_call_tool": "check_account_status",
+    "final_answer_contains": "active"
+  }
+}

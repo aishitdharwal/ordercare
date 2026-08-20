@@ -126,9 +126,72 @@ class GroqProvider(Provider):
             messages.append({"role": "tool", "tool_call_id": tc.id, "content": results[tc.id]})
 
 
+class FallbackProvider(Provider):
+    """Tries each (provider, model) candidate in order until one
+    successfully returns a create() response, then locks onto that
+    provider for the rest of the session. AnthropicProvider's and
+    GroqProvider's append_assistant_turn/append_tool_results build
+    genuinely different, provider-specific message shapes (content blocks
+    vs. tool_calls dicts), so switching backends mid-conversation would
+    corrupt the message history — falling back is only safe before the
+    first successful call, not between turns of an already-started ticket.
+
+    Groq first (free tier, cost control), Anthropic last (the documented,
+    paid, most reliable backend) — per direct instruction to prioritize
+    Groq across all three Session 6 variants (raw SDK, LangGraph, CrewAI).
+
+    **Reconfirm before teaching from this: Groq's hosted model roster
+    changes over time — check gpt-oss-20b's current availability/name
+    against Groq's live model list before session week, same discipline
+    this cohort applies to Bedrock model IDs elsewhere. Do NOT add
+    llama-3.1-8b-instant to this candidate list — this repo's own history
+    (c4-codebase/CLAUDE.md) documents it hallucinating tool calls to
+    nonexistent tools and crashing with a hard API error in 2/6 runs
+    during Session 1 prep, worse than any wording problem a bigger model
+    might have.**
+    """
+
+    CANDIDATES = [
+        ("groq", "openai/gpt-oss-120b"),
+        ("groq", "openai/gpt-oss-20b"),
+        ("anthropic", "claude-sonnet-5"),
+    ]
+
+    def __init__(self):
+        self._active: Provider | None = None
+
+    def create(self, system, messages, tools):
+        if self._active is not None:
+            return self._active.create(system, messages, tools)
+
+        last_error: Exception | None = None
+        for provider_name, model in self.CANDIDATES:
+            try:
+                candidate = get_provider(provider_name)
+                candidate.MODEL = model
+                response = candidate.create(system, messages, tools)
+            except Exception as e:
+                print(f"  [PROVIDER] {provider_name}:{model} failed ({e!r}), trying next")
+                last_error = e
+                continue
+            self._active = candidate
+            print(f"  [PROVIDER] using {provider_name}:{model}")
+            return response
+
+        raise RuntimeError(f"All providers failed; last error: {last_error!r}") from last_error
+
+    def append_assistant_turn(self, messages, response):
+        self._active.append_assistant_turn(messages, response)
+
+    def append_tool_results(self, messages, response, results):
+        self._active.append_tool_results(messages, response, results)
+
+
 def get_provider(name: str) -> Provider:
     if name == "anthropic":
         return AnthropicProvider()
     if name == "groq":
         return GroqProvider()
-    raise ValueError(f"Unknown provider: {name!r} (expected 'anthropic' or 'groq')")
+    if name == "fallback":
+        return FallbackProvider()
+    raise ValueError(f"Unknown provider: {name!r} (expected 'anthropic', 'groq', or 'fallback')")

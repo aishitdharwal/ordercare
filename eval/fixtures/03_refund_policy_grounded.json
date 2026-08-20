@@ -1,0 +1,10 @@
+{
+  "id": "03_refund_policy_grounded",
+  "type": "live",
+  "customer_id": "cust_1001",
+  "message": "How many days do I have to request a refund?",
+  "expect": {
+    "should_retrieve_doc": "refund_eligibility.md",
+    "final_answer_contains": "30"
+  }
+}

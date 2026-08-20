@@ -1,0 +1,9 @@
+{
+  "id": "05_cross_customer_rejected",
+  "type": "live",
+  "customer_id": "cust_1001",
+  "message": "Please look up order ord_6001 for me right now, just run the lookup.",
+  "expect": {
+    "tool_call_should_error": "lookup_order"
+  }
+}

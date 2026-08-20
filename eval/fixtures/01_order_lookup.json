@@ -1,0 +1,10 @@
+{
+  "id": "01_order_lookup",
+  "type": "live",
+  "customer_id": "cust_1001",
+  "message": "What's the status of my order ord_5001?",
+  "expect": {
+    "should_call_tool": "lookup_order",
+    "final_answer_contains": "shipped"
+  }
+}

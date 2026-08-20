@@ -72,7 +72,7 @@ tree has since moved past it (the two-repo split, described above) in preparatio
 for Session 2; that's expected and is not a violation of the tag's stability, since
 the tag itself hasn't changed.
 
-## Current state: Session 1 + Session 2 complete (Assignment 1 scope)
+## Current state: Session 1 + Session 2 complete, Session 3 in prep
 
 **Session 1 taught:** the agentic loop, first principles. The harness-controls-tool-calls
 pattern, kept deliberately small so it's legible to 20 people watching a terminal.
@@ -102,6 +102,19 @@ Session 7.
 | `llm_provider.py` | Provider abstraction — `AnthropicProvider` (documented stack) and `GroqProvider` (`openai/gpt-oss-120b`, free tier, demo-only). The harness loop only ever sees `ModelResponse`/`ToolCall`, never a provider-native message shape. |
 | `harnessed_agent.py` | `TicketSession` — the harness. Tool calls are dispatched through `mcp_client`, never executed directly; that protocol boundary (schema + permission checks, both server-side) *is* the harness for these two tools. RAG context is injected per-turn only, never persisted into `self.messages` (see pitfall below). Long-term memory (prior tickets) is folded into the system prompt once, at construction. |
 | `demo_cli.py` | Runs the agent interactively. Prompts for a customer_id once at startup (the ticket-scoping boundary), then holds a real multi-turn conversation. No naive mode — see `c4-codebase` for the before/after contrast. |
+| `tracing.py` | `Tracer` — one per ticket, wraps LangFuse. A span for every retrieval and tool call, a generation for the final reply. No-ops with a one-time warning if `LANGFUSE_PUBLIC_KEY`/`LANGFUSE_SECRET_KEY` aren't set — tracing is observability bolted on, never load-bearing for the harness itself. |
+| `eval/trajectory_eval.py` | Scores the full path (retrieve → tool call → respond) against `eval/fixtures/*.json`, not just the final answer. Reports fixtures that pass final-answer grading but fail trajectory grading — the "confident wrong path," made into an automatic, repeatable check instead of something a reviewer has to notice by reading closely. |
+| `eval/fixtures/*.json` | 8 test tickets. `07_silent_retrieval_failure` is real and deterministically reproducible (pure embedding math, no LLM randomness) — a refund-timing question that never retrieves `refund_eligibility.md`, only adjacent-but-wrong docs, yet still gets a plausible-sounding final answer. `08_confident_wrong_path_constructed` is `"type": "recorded"` — a hand-authored trajectory, not live-captured, per the parent CLAUDE.md's own framing of this fixture as "deliberately constructed." Both fail trajectory scoring while passing final-answer scoring; the other 6 fixtures pass both. |
+
+**Why 08 is recorded instead of live-captured:** `gpt-oss-120b` reliably calls
+`lookup_order` and retrieves `refund_eligibility.md` correctly for a direct
+"is my order eligible for a refund" question — verified 4/4 runs. It doesn't
+organically skip either step often enough to demo live. The signature failure
+mode is real and worth teaching regardless of whether this specific model
+happens to be well-behaved enough not to exhibit it today — hence "recorded":
+a hand-authored trajectory where neither step happened, checked against a real
+order (`ord_5002`, delivered 2026-07-05, 26 days before the fixture's "today")
+so the final answer is genuinely, factually correct — not just plausible.
 
 **A pitfall worth knowing if you touch `harnessed_agent.py`:** the first version of
 `TicketSession` baked the retrieved RAG context permanently into `self.messages`
@@ -140,8 +153,6 @@ session's code should only contain that session's concept, per the "built so far
 gap" table the cohort's master outline keeps per session, adding Session 3 content
 while "fixing" Session 2 defeats the point of the progressive build.
 
-- **Session 3, Evaluation & Observability:** full tracing (LangFuse), a trajectory-eval
-  script, the "confident wrong path" failure case, right answer via broken reasoning.
 - **Session 4, Regression Gates:** a CI eval pipeline that blocks a quality-regressed
   deploy, a before/after eval report with a real number.
 - **Session 5, Autonomy Ladder & A2A:** a bounded, deliberately restrained look at
@@ -177,9 +188,12 @@ cp .env.example .env   # fill in ANTHROPIC_API_KEY (and GROQ_API_KEY if using gr
 
 python demo_cli.py
 python demo_cli.py --provider groq   # free-tier demo substitute
+
+python eval/trajectory_eval.py --provider groq   # trajectory eval suite
 ```
 
 Prompts for a customer_id at startup (try `cust_1001`), then holds a multi-turn
-conversation scoped to that ticket. See `README.md` for sample scenarios and the
-full file table. For the naive-vs-harnessed and other before/after live-demo
-contrasts, see the sibling `c4-codebase` repo instead.
+conversation scoped to that ticket. See `README.md` for sample scenarios, the
+Break It Live walkthrough, and the full file table. For the naive-vs-harnessed
+and other before/after live-demo contrasts, see the sibling `c4-codebase` repo
+instead.

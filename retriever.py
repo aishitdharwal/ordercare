@@ -30,7 +30,7 @@ class PolicyRetriever:
     def __init__(self):
         self._client = chromadb.EphemeralClient()
         embed_fn = embedding_functions.SentenceTransformerEmbeddingFunction(model_name=EMBEDDING_MODEL)
-        self._collection = self._client.create_collection(name="policy_docs", embedding_function=embed_fn)
+        self._collection = self._client.get_or_create_collection(name="policy_docs", embedding_function=embed_fn)
         self._load_docs()
 
     def _load_docs(self) -> None:
@@ -40,7 +40,7 @@ class PolicyRetriever:
             with open(path) as f:
                 docs.append(f.read().strip())
             ids.append(os.path.basename(path))
-        self._collection.add(ids=ids, documents=docs)
+        self._collection.upsert(ids=ids, documents=docs)
 
     def retrieve(self, question: str, k: int = TOP_K) -> list[dict]:
         result = self._collection.query(query_texts=[question], n_results=k)

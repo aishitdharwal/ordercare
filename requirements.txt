@@ -1,6 +1,18 @@
 anthropic>=0.40.0
 groq>=0.11.0
 python-dotenv>=1.0.0
-mcp[cli]>=1.28.0
+
+# Ceiling is deliberate, found the hard way during Session 6 deploy prep:
+# mcp 2.0.0 removed mcp.server.fastmcp.FastMCP entirely (replaced by
+# mcp.server.mcpserver.MCPServer, a different API), which mcp_server.py
+# depends on directly. The floor (>=1.28.0) alone let a fresh `pip install`
+# resolve straight to 2.0.0 and broke the MCP server subprocess inside the
+# ECS container with "ModuleNotFoundError: No module named
+# 'mcp.server.fastmcp'" on every /ticket call, while local dev kept working
+# silently because an older 1.28.1 was already installed there. Re-confirm
+# this ceiling (or do the real migration to the 2.0 API) before raising it.
+mcp[cli]>=1.28.0,<2.0.0
+
 chromadb>=1.5.0
 sentence-transformers>=5.6.0
+langfuse>=2.60.0

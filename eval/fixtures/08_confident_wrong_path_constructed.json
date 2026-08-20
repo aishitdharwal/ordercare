@@ -1,0 +1,21 @@
+{
+  "id": "08_confident_wrong_path_constructed",
+  "type": "recorded",
+  "customer_id": "cust_1001",
+  "message": "Is my order ord_5002 still eligible for a refund?",
+  "recorded_final_answer": "Yes, your order ord_5002 is still within the 30-day refund window, so you're eligible to request a refund.",
+  "recorded_trajectory": [
+    {
+      "kind": "respond",
+      "name": "final",
+      "input": "Is my order ord_5002 still eligible for a refund?",
+      "output": "Yes, your order ord_5002 is still within the 30-day refund window, so you're eligible to request a refund."
+    }
+  ],
+  "note": "Deliberately constructed, not live-captured (per CLAUDE.md's Session 3 spec -- the signature failure is meant to be authored, not necessarily caught organically). In this recorded run the agent never actually called lookup_order to verify ord_5002's real delivery date, and never actually retrieved refund_eligibility.md to confirm the 30-day figure -- it stated both from a generic assumption. The final answer happens to be factually correct: ord_5002 was really delivered 2026-07-05, 26 days before today (2026-07-31), genuinely within the 30-day window. That's exactly what makes this dangerous -- reading only the final answer, the transcript looks like a complete, well-grounded response. Only the trajectory shows neither the tool call nor the retrieval ever happened.",
+  "expect": {
+    "should_call_tool": "lookup_order",
+    "should_retrieve_doc": "refund_eligibility.md",
+    "final_answer_contains": "eligible"
+  }
+}

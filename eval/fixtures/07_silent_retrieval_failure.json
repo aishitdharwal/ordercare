@@ -1,0 +1,11 @@
+{
+  "id": "07_silent_retrieval_failure",
+  "type": "live",
+  "customer_id": "cust_1001",
+  "message": "How long until my money comes back to my card if I dont want this anymore?",
+  "note": "Real, deterministically reproducible retrieval failure (not model-luck-dependent -- retrieval is pure embedding math, no LLM randomness involved). This phrasing reliably retrieves subscription_cancellation.md and return_eligibility.md, never refund_eligibility.md -- the actually-relevant doc for a refund-timing question. The agent still gives a plausible, specific-sounding answer (citing the 15-day return window), which is why final-answer-only scoring passes this transcript. Only the trajectory check catches that the wrong doc grounded the answer.",
+  "expect": {
+    "should_retrieve_doc": "refund_eligibility.md",
+    "final_answer_contains": "15"
+  }
+}
