@@ -1,0 +1,22 @@
+# Deploy-only dependencies, on top of the project's own requirements.txt.
+# Kept separate deliberately: fastapi/uvicorn/bedrock-agentcore have nothing
+# to do with the agent's own logic (harnessed_agent.py etc. don't import
+# them), they're only needed to run deploy/app.py or deploy/agentcore/app.py.
+# Bundling them into the main requirements.txt would make every session's
+# local dev/eval work drag in deploy-only weight it doesn't need.
+#
+# Install for a deploy build with:
+#   pip install -r requirements.txt -r deploy/requirements-deploy.txt
+
+fastapi>=0.115.0
+uvicorn[standard]>=0.32.0
+
+# Version floor below is a placeholder, not verified against PyPI — confirm
+# the current published version before a real install, per S6's own
+# reconfirm-before-teaching flag on this fast-moving package.
+bedrock-agentcore>=0.1.0
+
+# rds_retriever.py / rds_seed.py — RDS PostgreSQL + pgvector vector store,
+# used only by the deployed variants (not the local demo_cli.py path, which
+# keeps using the root retriever.py's local Chroma unchanged).
+psycopg2-binary>=2.9.11

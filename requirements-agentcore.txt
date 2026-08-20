@@ -1,0 +1,56 @@
+# Deploy requirements for the raw-SDK AgentCore container build
+# (deploy/agentcore/app.py), passed to `agentcore configure --requirements-file`.
+#
+# Lives at the project ROOT, not inside deploy/agentcore/ next to app.py —
+# that placement was tried first and broke the deploy. The toolkit's own
+# build-context expansion (utils/paths.py:expand_source_path_for_dependencies)
+# only widens the Docker build context beyond the entrypoint's own directory
+# when the requirements file lives *outside* it. A requirements file sitting
+# next to app.py never triggers that, so the build context silently narrowed
+# to just deploy/agentcore/ — dropping mock_data.py, harnessed_agent.py,
+# llm_provider.py, tracing.py, and rds_retriever.py from the image entirely,
+# and the container crashed at startup with `ModuleNotFoundError: No module
+# named 'deploy'` (the CMD, `python -m deploy.agentcore.app`, needs a `deploy`
+# package inside the image, which only exists when the build context is the
+# full project root). Placing this file at the root forces the toolkit's own
+# common-path calculation back onto the whole project tree. See
+# S6/session-6-live-demo.md's Known issues for the full story.
+#
+# NOT the same as the project's root requirements.txt or
+# deploy/requirements-deploy.txt — deliberately trimmed, not a copy-paste.
+# Three things dropped on purpose, all confirmed unused by this deploy path:
+#
+# - chromadb: harnessed_agent.py's own `from retriever import PolicyRetriever`
+#   is now a lazy import (only fires when TicketSession gets no `retriever=`
+#   injection). Every deploy path always injects RDSPolicyRetriever, so that
+#   import never runs here — chromadb was pure dead weight, and its own hard
+#   dependencies (kubernetes client ~84MB, onnxruntime ~75MB, grpcio ~39MB,
+#   its own Rust bindings ~49MB) were the real reason a Container build blew
+#   past AgentCore's 2GB image-size cap. See S6/session-6-live-demo.md's
+#   Known issues for the full story.
+# - fastapi / uvicorn: only deploy/app.py (the ECS/FastAPI surface) needs
+#   these. BedrockAgentCoreApp (deploy/agentcore/app.py) runs its own server,
+#   never imports either.
+# - sentence-transformers (and therefore torch): rds_retriever.py no longer
+#   embeds the query locally. It now calls Amazon Bedrock Titan Text
+#   Embeddings V2 over the network (boto3 `bedrock-runtime`), the same
+#   fix documented in rds_retriever.py's own module docstring. This is what
+#   actually got the image size problem under control — dropping chromadb
+#   alone (~300MB) wasn't enough; torch alone was 533MB, and the single `RUN
+#   uv pip install` layer measured 3.1GB in the real pushed image once
+#   uv's own build cache was accounted for. Removing sentence-transformers
+#   removes torch, scipy, and the rest of that stack entirely, not just
+#   trims it.
+#
+# boto3 is added explicitly below rather than relied on transitively via
+# bedrock-agentcore's own dependency chain — this file should be readable
+# as the actual, complete list of what this deploy path imports.
+
+anthropic>=0.40.0
+groq>=0.11.0
+python-dotenv>=1.0.0
+mcp[cli]>=1.28.0,<2.0.0
+boto3>=1.34.0
+langfuse>=2.60.0
+bedrock-agentcore>=0.1.0
+psycopg2-binary>=2.9.11
