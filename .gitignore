@@ -6,3 +6,5 @@ venv/
 *.egg-info/
 .DS_Store
 .bedrock_agentcore/
+.hitl_store.json
+cost/ledger.db

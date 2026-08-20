@@ -1,0 +1,100 @@
+name: eval-gate-and-deploy
+
+# Session 4's own lesson, applied to the real reference agent: nothing
+# downstream of eval-gate runs unless the agent's trajectory-scoring pass
+# rate holds up against eval/baseline.json (see eval/regression_eval.py —
+# a RELATIVE regression check, not a fixed bar). This is what Assignment 3
+# assumes was already true before its own migration/hardening work lands.
+
+on:
+  push:
+    branches: ["main", "assignment-3"]
+  workflow_dispatch: {}
+
+permissions:
+  id-token: write   # required for aws-actions/configure-aws-credentials OIDC
+  contents: read
+
+env:
+  APP_NAME: ordercare
+  ECS_CLUSTER: ordercare
+  ECS_SERVICE: ordercare-svc
+  ECS_TASK_FAMILY: ordercare
+  CONTAINER_NAME: ordercare
+
+jobs:
+  eval-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt
+      - run: python -m spacy download en_core_web_lg
+      - name: Run regression eval gate
+        env:
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+        run: python eval/regression_eval.py --provider groq
+
+  build-and-push:
+    needs: eval-gate
+    runs-on: ubuntu-latest
+    outputs:
+      image: ${{ steps.build.outputs.image }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS credentials (OIDC, no static keys)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Login to ECR
+        id: ecr-login
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build and push image
+        id: build
+        env:
+          ECR_REGISTRY: ${{ steps.ecr-login.outputs.registry }}
+        run: |
+          IMAGE="$ECR_REGISTRY/${{ env.APP_NAME }}:${{ github.sha }}"
+          docker build --platform linux/amd64 -f deploy/Dockerfile -t "$IMAGE" .
+          docker push "$IMAGE"
+          echo "image=$IMAGE" >> "$GITHUB_OUTPUT"
+
+  deploy:
+    needs: build-and-push
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS credentials (OIDC, no static keys)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Fetch current task definition
+        run: |
+          aws ecs describe-task-definition \
+            --task-definition ${{ env.ECS_TASK_FAMILY }} \
+            --query taskDefinition > task-definition.json
+
+      - name: Render new image into task definition
+        id: render
+        uses: aws-actions/amazon-ecs-render-task-definition@v1
+        with:
+          task-definition: task-definition.json
+          container-name: ${{ env.CONTAINER_NAME }}
+          image: ${{ needs.build-and-push.outputs.image }}
+
+      - name: Deploy to ECS
+        uses: aws-actions/amazon-ecs-deploy-task-definition@v2
+        with:
+          task-definition: ${{ steps.render.outputs.task-definition }}
+          service: ${{ env.ECS_SERVICE }}
+          cluster: ${{ env.ECS_CLUSTER }}
+          wait-for-service-stability: true
