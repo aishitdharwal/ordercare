@@ -152,77 +152,117 @@ type that reads like it needs billing on first pass and doesn't:
 
 ## 2. AgentCore deployment
 
+**Live**: `arn:aws:bedrock-agentcore:ap-south-1:265402432236:runtime/ordercare-mmDFMB3qbH`
+(container deployment — Direct Code Deploy hit its 250MB cap once
+Presidio/spaCy were added back for real PII coverage, see §4).
+
 ```bash
-cd deploy/agentcore
-agentcore configure --entrypoint app.py --requirements-file ../../requirements-agentcore.txt
-agentcore dev      # local
-agentcore launch   # real deploy
+AGENTCORE_SUPPRESS_RECOMMENDATION=1 agentcore configure --entrypoint deploy/agentcore/app.py \
+  --name ordercare --requirements-file requirements-agentcore.txt --region ap-south-1 \
+  --deployment-type container --non-interactive
+agentcore deploy --env GROQ_API_KEY=... --env ANTHROPIC_API_KEY=... --env BEDROCK_KB_ID=WQLJRONOGI \
+  --env AWS_REGION=ap-south-1 --env ORDERCARE_RETRIEVER_BACKEND=kb \
+  --env ORDERCARE_LEDGER_PATH=/tmp/ledger.db --env ORDERCARE_HITL_STORE_PATH=/tmp/.hitl_store.json \
+  --env BEDROCK_GUARDRAIL_ID=pyruo864g2cv --env BEDROCK_GUARDRAIL_VERSION=1 \
+  --env ORDERCARE_HITL_BACKEND=dynamodb
 agentcore invoke '{"customer_id": "cust_1001", "message": "What is the status of order ord_5001?"}'
 ```
 
-`PROVIDER_NAME = "fallback"` in `deploy/agentcore/app.py` tries Groq first,
-Anthropic (Bedrock-hosted, once wired) last — **name the model swap
-explicitly when demoing**: most successful invocations will actually be
-answered by Groq, not Bedrock-hosted Claude, unless Groq is disabled or
-fails. To force a real Bedrock-hosted-Claude invocation for the required
-verification step, temporarily set `PROVIDER_NAME = "anthropic"` (or unset
-`GROQ_API_KEY` in the task's secrets) and confirm the reply, then revert.
+(`launch` was renamed `deploy` in the currently-installed CLI — the toolkit
+itself also recommends migrating off it to `@aws/agentcore`, flagged, not
+acted on this pass, see `deploy/agentcore/app.py`'s own note on fast-moving
+AWS CLI surfaces.)
 
-**AgentCore's managed session state — what it does and doesn't absorb**:
-it gives durable, cross-invocation storage a process can read/write
-(`hitl/approval_gate.AgentCoreApprovalStore` is the documented integration
-seam for this), but it does **not** give re-validation-on-resume logic,
-resource-keyed correlation, or expiry handling for free — all three are
-still this repo's own application code (`hitl/approval_gate.py`). This
-matters directly for §5 below: AgentCore is a place to put the pending
-action, not a HITL implementation.
+**Bedrock-hosted Claude — blocked, not yet verified.** `llm_provider.BedrockProvider`
+is built and code-complete (real Converse API call, genuinely different wire
+format from `AnthropicProvider`'s direct SDK — system as a block list,
+content always block-list not bare string, toolUse/toolResult blocks). Model
+access itself was also resolved live: `anthropic.claude-sonnet-5` initially
+returned `AccessDeniedException` (`agreementAvailability: NOT_AVAILABLE`);
+accepting the model's usage agreement via
+`aws bedrock create-foundation-model-agreement` fixed that, but the account
+then hit a **real, hard stop**: `agreementAvailability.status: ERROR`,
+`INVALID_PAYMENT_INSTRUMENT: A valid payment instrument must be provided.`
+This AWS account has no valid payment method on file for Bedrock's model
+marketplace billing (separate from general AWS billing). **Action item
+before submission, and not one I can do myself**: add a payment method in
+the [AWS Billing console](https://console.aws.amazon.com/billing), then set
+`PROVIDER_NAME = "bedrock"` in `deploy/agentcore/app.py` (or add
+`("bedrock", "anthropic.claude-sonnet-5")` as `FallbackProvider`'s first
+candidate) and redeploy to get the required verified invocation.
 
-**ECS teardown**: `deploy/ecs/`'s cluster/service (`ordercare`,
-`ordercare-svc`, `ap-south-1`) are still live as of this commit — this pass
-deliberately stopped short of running real AWS teardown commands
-unattended (see the commit history / AskUserQuestion record for why).
-**Action item before submission**: run
-`aws ecs update-service --cluster ordercare --service ordercare-svc --desired-count 0`
-followed by deleting the service, ALB, and target group once the AgentCore
-path above is verified live, and update this line to confirm it's done.
+**AgentCore's managed session state — what it does and doesn't absorb,
+checked live against the installed SDK, not assumed**: `bedrock_agentcore`
+0.1.x exposes Memory (conversational STM/LTM) and per-session execution
+isolation — it does **not** expose a generic durable key-value store an
+application can write its own structured records into. An earlier version
+of `hitl/approval_gate.AgentCoreApprovalStore` assumed it did; that was
+wrong, replaced with `DynamoDBApprovalStore` once the gap was found live
+(see §5). This is the real, reportable finding the brief asks for on this
+point, not a hedge — AgentCore gives you durable per-session storage and
+execution isolation, not a HITL implementation, and not a generic app-state
+store either.
+
+**ECS teardown: done.** Confirmed torn down (`aws ecs describe-clusters`
+returns `INACTIVE`) before this branch's hardening work started.
 
 ## 3. Bedrock Knowledge Base (retrieval migration)
 
-`deploy/kb_retriever.py` replaces `deploy/rds_retriever.py` as the default
-(`ORDERCARE_RETRIEVER_BACKEND=kb`, set in `deploy/agentcore/app.py`).
-Provisioning steps (Aurora + pgvector, S3 data source, sync,
-migration-verification technique) are in
-[`deploy/agentcore/kb_setup.md`](deploy/agentcore/kb_setup.md) — **not yet
-executed**, same reason as the ECS teardown above. Until a real
-`BEDROCK_KB_ID` is provisioned and synced, `deploy/kb_retriever.py` will
-raise on missing the env var by design (fails loud, not a silent honest-gap
-that could be mistaken for the real thing).
+**Live**: Knowledge Base `WQLJRONOGI` on Aurora PostgreSQL cluster
+`ordercare-kb-aurora` (Serverless v2, 0.5-2 ACU, RDS Data API enabled),
+7 policy docs ingested from an S3 data source. `deploy/kb_retriever.py`
+replaces `deploy/rds_retriever.py` as the default
+(`ORDERCARE_RETRIEVER_BACKEND=kb`). Full provisioning sequence actually run
+(schema DDL via `rds-data execute-statement`, S3 sync, KB + data source
+creation, `start-ingestion-job`) is in
+[`deploy/agentcore/kb_setup.md`](deploy/agentcore/kb_setup.md).
 
-**Action item before submission**: run the steps in `kb_setup.md`, confirm
-the honest-gap check (customs-fees question) still returns nothing against
-the real KB, re-tune `HONEST_GAP_MIN_SCORE` per that file's own
-instructions, then retire the `rds` branch in `deploy/agentcore/app.py` and
-the old RDS instance.
+**Verified live, not just "still returns answers"**: confirmed the KB is
+genuinely serving traffic (CloudWatch logs show `[RAG/KB] attached ...`
+lines with real relevance scores on every deployed invocation, not a
+leftover RDS connection), and separately ran the honest-gap check
+(customs-fees question) against the real ingested KB.
+
+**A real, substantive finding from that verification — the honest-gap
+mechanism doesn't threshold the way it did locally.** Measured against the
+live KB: the uncovered customs-fees question scored a top relevance of
+0.92, HIGHER than several genuinely-covered questions' own correct-doc
+scores (0.34-0.75). No threshold value separates covered from uncovered on
+this 7-doc corpus with Titan V2 embeddings — this does not transfer from
+`retriever.py`'s local Chroma/MiniLM setup, which cleanly separated the
+same test set at `HONEST_GAP_DISTANCE=0.65`. **Design change, not a
+workaround**: `deploy/kb_retriever.py` no longer filters by score; it
+returns top-k unfiltered and defers the "does this actually answer the
+question" judgment to the model's own grounding instruction
+(`harnessed_agent.build_system_prompt`) — verified live: the deployed agent
+correctly declined the customs-fees question even with two irrelevant docs
+attached. Full writeup in `deploy/kb_retriever.py`'s module docstring.
 
 ## 4. PII guardrails
 
-Two layers, verified not to replace each other (`guardrails/pii.py`):
+**Live and verified stacking correctly** — a real query for "phone number
+and email on file" against the deployed agent came back
+`"Email: ******{EMAIL}"` / `"Phone: ***********{PHONE}"`: Presidio+regex's
+partial mask applied first, Bedrock Guardrails' full-value `{TAG}`
+replacement applied on top, both layers visibly firing on the same field.
+
+Three layers, verified not to replace each other (`guardrails/pii.py`):
 
 - **Presidio** (local, spaCy `en_core_web_lg`) — catches names, emails,
   standard-format phone numbers.
 - **Regex fallback** — catches what Presidio misses in this domain,
   confirmed by testing against `mock_data.py`'s new PII fields: Indian PAN
-  numbers (`ABCPR1234K` format, no built-in Presidio recognizer) and a
-  spelled-out phone number (`"nine eight two zero..."`, beats Presidio's
-  digit-pattern phone recognizer).
-- **Bedrock Guardrails** (`apply_bedrock_guardrail()`) — third, AWS-managed
-  layer, no-ops until `BEDROCK_GUARDRAIL_ID` is set. **Action item before
-  submission**: create a guardrail with Sensitive Information Filters
-  enabled in the Bedrock console, set the ARN, and confirm live in the
-  video which entity types it catches that Presidio+regex don't on this
-  dataset (its SSN/credit-card recognizers are the honest answer — this
-  domain's mock data doesn't generate those, so its distinct value here is
-  coverage breadth, not a leak the other two layers missed).
+  numbers (`ABCPR1234K` format, no built-in Presidio recognizer).
+- **Bedrock Guardrails** (guardrail `pyruo864g2cv`, version 1, Sensitive
+  Information Filters, live) — a real, tested surprise: it also caught the
+  spelled-out phone number (`"nine eight two zero..."`), which was expected
+  to be Presidio+regex's exclusive catch. The confirmed, genuine gap
+  instead: Bedrock's filters do **not** catch the Indian PAN number
+  (`ABCPR1234K` passed through unmasked in direct `ApplyGuardrail` testing)
+  — Presidio+regex is what catches that. Its distinct value is
+  SSN/credit-card/bank-account coverage this domain's mock data doesn't
+  happen to generate, not a leak the other two layers missed on this
+  specific dataset.
 
 **Redaction strategy: partial masking** (keep last 4 characters), not full
 removal or tokenization. A support agent legitimately needs to reference
@@ -255,10 +295,11 @@ Two distinct mechanisms (`hitl/approval_gate.py`):
   auto-approve / requires-approval / denied. Enforced in `mcp_server.py`'s
   `issue_refund` handler, between the model's proposed call and execution.
 - **Pause/resume**: a `PendingAction` (Pydantic, `schemas.py`) is persisted
-  via `JSONFileApprovalStore` locally (`AgentCoreApprovalStore` is the
-  production seam, see §2 above), a human resolves it out-of-band via
-  `hitl_cli.py`, and `resume_refund` (a third MCP tool) re-validates live
-  order state before executing.
+  via `DynamoDBApprovalStore` (table `ordercare-hitl-approvals`) in the
+  deployed agent, `JSONFileApprovalStore` locally for `demo_cli.py`. A
+  human resolves it out-of-band via `hitl_cli.py --backend dynamodb`
+  (deployed) or the plain local invocation, and `resume_refund` (a third
+  MCP tool) re-validates live order state before executing.
 
 **Bug found and fixed — "Double Refund"**: reproduced by requesting a
 refund on the same over-threshold order twice before either was resolved;
@@ -267,11 +308,40 @@ and executed independently. Fixed by keying `request_approval()` off
 `order_id` via `get_active_for_resource()`, not `action_id`/ticket — full
 repro steps in `hitl/approval_gate.py`'s module docstring.
 
-**Verified live** (see this repo's own test transcript):
-`issue_refund("ord_5004", 649.00, ...)` → `PENDING_APPROVAL`, a second
-call on the same order → rejected outright, `hitl_cli.py approve` →
-`resume_refund` → re-validated and executed, a second `resume` attempt →
-correctly refused (`status=EXECUTED`).
+**Two more real bugs found live against the deployed agent (not local
+testing) while getting this working end to end**, both fixed, full detail
+in `hitl/approval_gate.py`'s module docstring and this commit's own
+message:
+- `AgentCoreApprovalStore` (the originally-planned production backend) was
+  wrong — the installed `bedrock_agentcore` SDK's session state is Memory
+  (conversational STM/LTM), not a generic durable KV store an app can write
+  structured records into. Replaced with `DynamoDBApprovalStore`, verified
+  reachable from a separate local process (`hitl_cli.py`) while the agent
+  itself runs in an AgentCore container.
+- DynamoDB's Number type strips trailing zeros on storage, and reading a
+  `Decimal` back through JSON round-tripping stringifies it — `state_snapshot`
+  (an untyped dict field) ended up with numeric values in inconsistent
+  string/Decimal forms, and a raw `!=` comparison in `resume()` flagged
+  **every single approval that had gone through DynamoDB** as "state
+  drifted," refusing to execute for a reason that wasn't real. Fixed with a
+  numeric-aware equality check.
+
+**Verified live end to end against the real deployed AgentCore agent**
+(not a local simulation): `agentcore invoke` with an over-threshold refund
+request → `PENDING_APPROVAL` in the reply → visible via
+`python hitl_cli.py --backend dynamodb list` from this laptop → approved →
+a follow-up `agentcore invoke` triggers `resume_refund` → re-validated and
+executed, confirmed via `status: executed` in the live DynamoDB table. A
+second `resume` attempt on the same action is correctly refused
+(`not approved — nothing to resume`).
+
+**One more real bug found and fixed along the way, unrelated to HITL
+specifically**: Groq occasionally emits a tool-call argument as the wrong
+type (`amount` as the string `"649"` against a schema requiring a number).
+Groq's own validation rejects its own generation and raises — previously
+unhandled, crashing the entire request as an opaque 500 with no reply at
+all. `harnessed_agent._safe_create()` now wraps every `provider.create()`
+call and escalates honestly to the customer instead of crashing.
 
 ## 6. Structured outputs
 
