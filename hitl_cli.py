@@ -1,15 +1,26 @@
 """
-Stand-in for "a human acting on a pending approval" (Session 7). Reads/writes
-the same .hitl_store.json file mcp_server.py's issue_refund handler writes
-to — a separate process, deliberately, since a real approver is a human
-acting out of band from the agent's own request/response cycle, not another
-agent tool call.
+Stand-in for "a human acting on a pending approval" (Session 7). A separate
+process, deliberately, since a real approver is a human acting out of band
+from the agent's own request/response cycle, not another agent tool call.
+
+Two backends:
+  --backend local (default): reads/writes .hitl_store.json, for the local
+    demo_cli.py flow (mcp_server.py subprocess + this script, same machine).
+  --backend dynamodb: talks to the real ordercare-hitl-approvals table the
+    DEPLOYED AgentCore agent uses (see hitl/approval_gate.DynamoDBApprovalStore
+    for why a local file can't work against a deployed container).
+    **`resume` is intentionally unsupported here** — actually executing the
+    refund has to happen inside the SAME process whose mock_data holds the
+    order (the running container), not this script's own separate in-memory
+    mock_data. Against a deployed agent: approve here, then trigger the
+    agent's `resume_refund` MCP tool by sending the customer a follow-up
+    message (e.g. `agentcore invoke`), not by running `resume` in this CLI.
 
 Usage:
-    python hitl_cli.py list
-    python hitl_cli.py approve <action_id> --by <approver_name>
-    python hitl_cli.py reject  <action_id> --by <approver_name>
-    python hitl_cli.py resume  <action_id>   # re-validates + executes if approved
+    python hitl_cli.py list [--backend dynamodb]
+    python hitl_cli.py approve <action_id> --by <approver_name> [--backend dynamodb]
+    python hitl_cli.py reject  <action_id> --by <approver_name> [--backend dynamodb]
+    python hitl_cli.py resume  <action_id>   # local backend only — re-validates + executes if approved
 """
 
 import argparse
@@ -17,13 +28,14 @@ import os
 import sys
 
 import mock_data
-from hitl.approval_gate import ApprovalGate, JSONFileApprovalStore
+from hitl.approval_gate import ApprovalGate, DynamoDBApprovalStore, JSONFileApprovalStore
 
 STORE_PATH = os.path.join(os.path.dirname(__file__), ".hitl_store.json")
 
 
 def main() -> None:
     parser = argparse.ArgumentParser()
+    parser.add_argument("--backend", choices=["local", "dynamodb"], default="local")
     sub = parser.add_subparsers(dest="command", required=True)
 
     sub.add_parser("list")
@@ -41,8 +53,16 @@ def main() -> None:
 
     args = parser.parse_args()
 
-    mock_data.reset()
-    gate = ApprovalGate(store=JSONFileApprovalStore(STORE_PATH))
+    if args.backend == "dynamodb":
+        if args.command == "resume":
+            print("`resume` isn't supported against --backend dynamodb — see this file's own "
+                  "docstring. Trigger the deployed agent's resume_refund tool instead, e.g.:\n"
+                  '  agentcore invoke \'{"customer_id": "...", "message": "did my refund get approved?"}\'')
+            sys.exit(1)
+        gate = ApprovalGate(store=DynamoDBApprovalStore())
+    else:
+        mock_data.reset()
+        gate = ApprovalGate(store=JSONFileApprovalStore(STORE_PATH))
 
     if args.command == "list":
         pending = gate.store.all_pending()

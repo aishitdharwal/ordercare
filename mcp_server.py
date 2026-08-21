@@ -21,7 +21,7 @@ from mcp.server.fastmcp import FastMCP
 
 import mock_data
 from guardrails.policy import check_refund_authorization
-from hitl.approval_gate import ApprovalGate, JSONFileApprovalStore
+from hitl.approval_gate import ApprovalGate, DynamoDBApprovalStore, JSONFileApprovalStore
 from schemas import RefundDecision
 
 # This runs as its own subprocess (spawned fresh per ticket by mcp_client.py),
@@ -42,8 +42,21 @@ AUTHORIZED_CUSTOMER_ID = os.environ.get("ORDERCARE_CUSTOMER_ID")
 # survive past this process for hitl_cli.py (run by a human, in a separate
 # process/terminal) to ever see it, and for a LATER ticket turn to resume it.
 # See hitl/approval_gate.py's JSONFileApprovalStore docstring.
-_APPROVAL_STORE_PATH = os.path.join(os.path.dirname(__file__), ".hitl_store.json")
-_gate = ApprovalGate(store=JSONFileApprovalStore(_APPROVAL_STORE_PATH))
+# ORDERCARE_HITL_STORE_PATH override matches cost/ledger.py's
+# ORDERCARE_LEDGER_PATH — AgentCore's container filesystem is read-only
+# outside /tmp, found live via the ledger hitting this exact failure mode.
+_APPROVAL_STORE_PATH = os.environ.get(
+    "ORDERCARE_HITL_STORE_PATH", os.path.join(os.path.dirname(__file__), ".hitl_store.json")
+)
+# ORDERCARE_HITL_BACKEND=dynamodb (set in deploy/agentcore's env) uses the
+# real production store — see DynamoDBApprovalStore's own docstring for why
+# a local file, even one redirected to /tmp, provably can't work once
+# mcp_server.py runs inside an AgentCore container: no external process
+# (hitl_cli.py, run by a human) can reach that filesystem.
+if os.environ.get("ORDERCARE_HITL_BACKEND") == "dynamodb":
+    _gate = ApprovalGate(store=DynamoDBApprovalStore())
+else:
+    _gate = ApprovalGate(store=JSONFileApprovalStore(_APPROVAL_STORE_PATH))
 
 
 @mcp.tool()

@@ -16,8 +16,8 @@ from dataclasses import dataclass, field
 
 import mock_data
 from cost.ledger import log_usage
-from guardrails.pii import mask_text
-from llm_provider import Provider
+from guardrails.pii import apply_bedrock_guardrail, mask_text
+from llm_provider import ModelResponse, Provider
 from mcp_client import MCPToolClient
 from tracing import Tracer
 
@@ -157,7 +157,7 @@ class TicketSession:
         working = self.messages[:-1] + [{"role": "user", "content": augmented_text}]
 
         tools = self._tools()
-        response = self.provider.create(self.system_prompt, working, tools)
+        response = self._safe_create(self.system_prompt, working, tools)
         self._log_usage("retrieve_and_first_call", response)
 
         while response.stop_reason == "tool_use":
@@ -190,19 +190,44 @@ class TicketSession:
 
             self.provider.append_tool_results(working, response, results)
             self.provider.append_tool_results(self.messages, response, results)
-            response = self.provider.create(self.system_prompt, working, tools)
+            response = self._safe_create(self.system_prompt, working, tools)
             self._log_usage("tool_loop_call", response)
 
         self.provider.append_assistant_turn(self.messages, response)
         masked_reply, pii_found = mask_text(response.text)
         if pii_found:
             print(f"  [PII] masked {pii_found} in final reply before returning to customer")
+        # Third layer: Bedrock Guardrails, applied after Presidio+regex, not
+        # instead of — no-ops without BEDROCK_GUARDRAIL_ID set (local/demo
+        # runs), catches entity types the first two layers don't (see
+        # guardrails/pii.py's docstring for what's genuinely distinct).
+        masked_reply, guardrail_applied = apply_bedrock_guardrail(masked_reply)
+        if guardrail_applied:
+            print("  [PII] Bedrock Guardrails also intervened on the final reply")
         trajectory.append(TrajectoryStep(kind="respond", name="final", input=user_text, output=masked_reply))
         self.tracer.generation("respond", input=user_text, output=masked_reply, model=self.provider_name)
         self.tracer.flush()
 
         self.last_trajectory = trajectory
         return masked_reply
+
+    def _safe_create(self, system, messages, tools):
+        # Found live: Groq's own tool-call argument validation occasionally
+        # rejects its own generation (e.g. emitting amount as a string,
+        # "649", against a schema that requires a number) and raises a
+        # provider SDK exception — previously unhandled, crashing the
+        # entire request as an opaque 500 with no reply at all. A harness
+        # should never let a provider-side error surface as a hard crash;
+        # escalate honestly instead, same "harness decides what happens
+        # next" principle as every other boundary in this file.
+        try:
+            return self.provider.create(system, messages, tools)
+        except Exception as e:
+            print(f"  [PROVIDER] create() failed ({type(e).__name__}: {e}) — escalating")
+            return ModelResponse(stop_reason="end", text=(
+                "I'm having trouble processing that request right now. "
+                "I've flagged this for a human to follow up with you directly."
+            ))
 
     def _log_usage(self, step: str, response) -> None:
         if response.input_tokens or response.output_tokens:

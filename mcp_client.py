@@ -21,6 +21,7 @@ to it over a plain queue.Queue and block for the reply.
 """
 
 import asyncio
+import os
 import queue
 import sys
 import threading
@@ -53,7 +54,19 @@ class MCPToolClient:
         params = StdioServerParameters(
             command=sys.executable,
             args=["mcp_server.py"],
-            env={"ORDERCARE_CUSTOMER_ID": self._customer_id},
+            # `env=` replaces the subprocess's entire environment, it doesn't
+            # merge with the parent's — found live via a deployed
+            # AgentCore invocation: mcp_server.py's issue_refund handler
+            # crashed with `[Errno 13] Permission denied: '/app/.hitl_store.json'`
+            # because ORDERCARE_HITL_STORE_PATH (set on the parent process
+            # to redirect that file into AgentCore's writable /tmp) never
+            # reached this subprocess when only ORDERCARE_CUSTOMER_ID was
+            # passed. Merging os.environ in keeps every session-launched
+            # subprocess's config in sync with its parent's, without
+            # weakening the actual permission boundary — ORDERCARE_CUSTOMER_ID
+            # is still set here, by this code, never trusted from anything
+            # the model says, which is the property that mattered.
+            env={**os.environ, "ORDERCARE_CUSTOMER_ID": self._customer_id},
         )
         try:
             async with stdio_client(params) as (read, write):

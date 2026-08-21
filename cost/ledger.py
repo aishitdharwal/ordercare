@@ -19,12 +19,18 @@ rather than a fabricated number.
 
 from __future__ import annotations
 
+import os
 import sqlite3
 from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 
-DB_PATH = Path(__file__).parent / "ledger.db"
+# AgentCore's container filesystem is read-only outside /tmp — found live,
+# a deployed invocation crashed with "sqlite3.OperationalError: unable to
+# open database file" writing next to this module. ORDERCARE_LEDGER_PATH
+# lets the deploy path point this at /tmp; local runs (demo_cli.py, eval)
+# keep the old next-to-this-file default, unaffected.
+DB_PATH = Path(os.environ.get("ORDERCARE_LEDGER_PATH", str(Path(__file__).parent / "ledger.db")))
 
 # USD per 1M tokens, (input, output). Update if llm_provider.py's MODEL
 # constant changes — deliberately not fetched from an API, so it can't

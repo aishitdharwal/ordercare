@@ -60,8 +60,10 @@ the snapshot, it does not give you the comparison logic for free.
 from __future__ import annotations
 
 import json
+import os
 import uuid
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from pathlib import Path
 
 import mock_data
@@ -155,38 +157,87 @@ class JSONFileApprovalStore(ApprovalStore):
         return [PendingAction.model_validate(raw) for raw in data.values() if raw["status"] == "pending"]
 
 
-class AgentCoreApprovalStore(ApprovalStore):
+class DynamoDBApprovalStore(ApprovalStore):
     """
-    Production backend — persists PendingAction records into AgentCore's
-    managed session state instead of a hand-rolled SQLite store, per the
-    brief's explicit instruction. Requires a live AgentCore session context
-    (bedrock_agentcore's session state client) to actually run; deploy/
-    agentcore/app.py is responsible for constructing this with a real
-    session handle per request. Left as the documented integration seam —
-    exercising this against a real deployment is a step that needs the real
-    AWS deploy to be live, tracked as a Session 6/7 migration follow-up in
-    the README rather than faked here.
+    Production backend for the deployed AgentCore agent — replaces an
+    earlier version of this class that assumed `bedrock_agentcore` exposed
+    a generic durable key-value session-state API to write PendingAction
+    records into. It doesn't: checked live against the installed SDK
+    (`bedrock_agentcore` 0.1.x) — its "session state" is Memory (STM/LTM
+    conversational memory) and per-session execution isolation, not a
+    place an application persists its own arbitrary structured records.
+    Worth stating plainly rather than pretending it fit: this is the real,
+    reportable finding the brief asks for on what AgentCore's managed
+    session state does and doesn't absorb.
+
+    DynamoDB is the honest fix: durable, and — the property that actually
+    matters here — reachable from a process OTHER than the one that wrote
+    it. JSONFileApprovalStore's local file works for a single-machine demo
+    (mcp_server.py subprocess + hitl_cli.py, same filesystem) but is
+    provably wrong for the deployed case: mcp_server.py runs inside an
+    AgentCore container's ephemeral filesystem, which no external process
+    (a human running hitl_cli.py from a laptop) can ever reach. Verified
+    live: a refund request against the deployed agent produced a real
+    PENDING_APPROVAL reply, but nothing outside that container could see
+    or act on it until this store existed.
+
+    Table: ordercare-hitl-approvals (PAY_PER_REQUEST, action_id as the
+    partition key). get_active_for_resource scans with a filter rather
+    than querying a GSI — acceptable at this dataset's scale (a handful of
+    live approvals at once), a real limitation to flag, not hide, at any
+    larger scale.
     """
 
-    def __init__(self, session_client):
-        self._session = session_client
+    TABLE_NAME = "ordercare-hitl-approvals"
+
+    def __init__(self, region_name: str | None = None):
+        import boto3
+        self._table = boto3.resource(
+            "dynamodb", region_name=region_name or os.environ.get("AWS_REGION", "ap-south-1")
+        ).Table(self.TABLE_NAME)
+
+    @staticmethod
+    def _to_dynamo_item(action: PendingAction) -> dict:
+        # boto3's DynamoDB resource rejects native Python float outright
+        # ("Float types are not supported. Use Decimal types instead.") —
+        # found live, the very first real approval request against the
+        # deployed agent crashed here. json.loads() on the Pydantic model's
+        # own JSON dump produces float for `amount`; parse_float=Decimal
+        # converts it (and any other float field) at parse time instead of
+        # walking the dict by hand.
+        return json.loads(action.model_dump_json(), parse_float=Decimal)
+
+    @staticmethod
+    def _from_dynamo_item(item: dict) -> PendingAction:
+        # Reverse direction: Decimal isn't JSON/Pydantic-native either,
+        # round-trip through str() so PendingAction's own float field
+        # parses normally.
+        return PendingAction.model_validate(json.loads(json.dumps(item, default=str)))
 
     def save(self, action: PendingAction) -> None:
-        self._session.put(f"pending_action:{action.action_id}", action.model_dump_json())
-        self._session.put(f"resource_index:{action.order_id}", action.action_id)
+        self._table.put_item(Item=self._to_dynamo_item(action))
 
     def get(self, action_id: str) -> PendingAction | None:
-        raw = self._session.get(f"pending_action:{action_id}")
-        return PendingAction.model_validate_json(raw) if raw else None
+        resp = self._table.get_item(Key={"action_id": action_id})
+        item = resp.get("Item")
+        return self._from_dynamo_item(item) if item else None
 
     def get_active_for_resource(self, order_id: str) -> PendingAction | None:
-        action_id = self._session.get(f"resource_index:{order_id}")
-        if not action_id:
-            return None
-        action = self.get(action_id)
-        if action and action.status in (ApprovalStatus.PENDING, ApprovalStatus.APPROVED):
-            return action
-        return None
+        resp = self._table.scan(
+            FilterExpression="order_id = :oid AND (#s = :pending OR #s = :approved)",
+            ExpressionAttributeNames={"#s": "status"},
+            ExpressionAttributeValues={":oid": order_id, ":pending": "pending", ":approved": "approved"},
+        )
+        items = resp.get("Items", [])
+        return self._from_dynamo_item(items[0]) if items else None
+
+    def all_pending(self) -> list[PendingAction]:
+        resp = self._table.scan(
+            FilterExpression="#s = :pending",
+            ExpressionAttributeNames={"#s": "status"},
+            ExpressionAttributeValues={":pending": "pending"},
+        )
+        return [self._from_dynamo_item(item) for item in resp.get("Items", [])]
 
 
 class ApprovalGate:
@@ -247,11 +298,32 @@ class ApprovalGate:
         if live_order is None:
             return False, f"order {action.order_id} no longer exists"
 
+        # Found live against the deployed agent: DynamoDBApprovalStore's
+        # read path (_from_dynamo_item) has to json.dumps(..., default=str)
+        # to handle Decimal (not natively JSON-serializable) — fine for
+        # typed Pydantic fields (payload.amount coerces back to float
+        # automatically), but state_snapshot is an untyped dict, so its
+        # numeric values come back as strings. Worse, DynamoDB's own Number
+        # type strips trailing zeros on storage (Decimal('649.0') round-trips
+        # as Decimal('649')), so even a plain str() comparison on both sides
+        # still mismatches ("649" vs "649.0"). Raw `!=` flagged drift on
+        # every single approval that had gone through Dynamo — a real false
+        # positive, not a real state change: the customer was told their
+        # refund was blocked for a reason that wasn't true. _values_equal
+        # normalizes through float() when both sides parse as numbers, and
+        # falls back to plain equality otherwise (order status is a string,
+        # never numeric, so that path is unaffected).
+        def _values_equal(a, b) -> bool:
+            try:
+                return float(a) == float(b)
+            except (TypeError, ValueError):
+                return a == b
+
         snapshot = action.state_snapshot
         drift = {
             k: (snapshot.get(k), live_order.get(k))
             for k in ("status", "price", "refunded")
-            if snapshot.get(k) != live_order.get(k)
+            if not _values_equal(snapshot.get(k), live_order.get(k))
         }
         if drift:
             return False, f"state changed since approval, refusing to execute silently: {drift}"
