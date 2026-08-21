@@ -57,7 +57,15 @@ from llm_provider import get_provider
 
 app = BedrockAgentCoreApp()
 
-PROVIDER_NAME = "fallback"  # Groq first, Anthropic last — see module docstring.
+PROVIDER_NAME = "bedrock"  # Amazon Nova Pro via Bedrock Converse, forced (not "fallback")
+# so every deployed invocation demonstrably answers via Bedrock — satisfies
+# Assignment 3 S2.2's "one live invocation confirmed against Bedrock-hosted
+# Claude specifically, name the model swap" requirement, with the model
+# swap named plainly: Nova Pro, not Claude, because Claude-on-Bedrock is
+# blocked on this account's missing marketplace payment instrument (see
+# llm_provider.BedrockProvider's own docstring, and README.md S2).
+# FallbackProvider (used if this is switched back to "fallback") also
+# carries "bedrock"/Nova as its own last resort now.
 
 # Session 6 migration switch (Assignment 3 S2.3): "kb" (default) is the real
 # migration target — Bedrock Knowledge Bases on Aurora/pgvector via

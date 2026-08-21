@@ -95,20 +95,35 @@ class AnthropicProvider(Provider):
 
 
 class BedrockProvider(Provider):
-    """Bedrock-hosted Claude, via boto3's Converse API — genuinely
-    different wire format from AnthropicProvider's direct `anthropic` SDK
-    call (this is the "name the model swap" distinction Assignment 3 §2.2
-    requires): system is a list of blocks, message content is always a
-    list of content blocks (never a bare string), tool results come back
-    as toolUse/toolResult blocks instead of Anthropic SDK objects, and
-    usage is `resp["usage"]["inputTokens"/"outputTokens"]` instead of
+    """Bedrock-hosted model via boto3's Converse API — genuinely different
+    wire format from AnthropicProvider's direct `anthropic` SDK call (this
+    is the "name the model swap" distinction Assignment 3 §2.2 requires):
+    system is a list of blocks, message content is always a list of
+    content blocks (never a bare string), tool results come back as
+    toolUse/toolResult blocks instead of Anthropic SDK objects, and usage
+    is `resp["usage"]["inputTokens"/"outputTokens"]` instead of
     `.usage.input_tokens`. Tool schemas reuse the Anthropic wire format
     (harnessed_agent._tools() routes "bedrock" through anthropic_tools())
     since Converse's toolSpec.inputSchema.json is the same JSON Schema
     shape Anthropic's input_schema already is — only the wrapper differs,
-    translated in _to_tool_spec below."""
+    translated in _to_tool_spec below.
 
-    MODEL = "anthropic.claude-sonnet-5"
+    **Model: Amazon Nova Pro, not Claude.** `anthropic.claude-sonnet-5`'s
+    model access agreement itself was successfully accepted live
+    (`aws bedrock create-foundation-model-agreement`), but the account then
+    hit `INVALID_PAYMENT_INSTRUMENT` from Bedrock's model-marketplace
+    billing — a real, external blocker (add a payment method in the AWS
+    Billing console), not something fixable from code. Amazon's own
+    first-party models don't sit behind that same marketplace agreement —
+    confirmed live via `get-foundation-model-availability`:
+    amazon.nova-pro-v1:0 and mistral.mistral-large-2402-v1:0 both showed
+    agreement:AVAILABLE with zero setup, while every Anthropic model on
+    this account showed the same payment block. Nova Pro requires an
+    inference profile ID (`apac.amazon.nova-pro-v1:0`), not the bare model
+    ID — direct on-demand invocation of amazon.nova-pro-v1:0 itself 400s
+    with "on-demand throughput isn't supported."""
+
+    MODEL = "apac.amazon.nova-pro-v1:0"
 
     def __init__(self):
         import boto3
@@ -244,10 +259,17 @@ class FallbackProvider(Provider):
     might have.**
     """
 
+    # "anthropic" (direct API) dropped from this list for now — no valid
+    # ANTHROPIC_API_KEY on this account (.env still has the placeholder),
+    # and Bedrock-hosted Claude is separately blocked on the account's
+    # missing Bedrock marketplace payment instrument (see
+    # BedrockProvider's own docstring). "bedrock" (Nova Pro) is a real,
+    # working last resort in the meantime — swap "anthropic" back in once
+    # either blocker clears.
     CANDIDATES = [
         ("groq", "openai/gpt-oss-120b"),
         ("groq", "openai/gpt-oss-20b"),
-        ("anthropic", "claude-sonnet-5"),
+        ("bedrock", "apac.amazon.nova-pro-v1:0"),
     ]
 
     def __init__(self):

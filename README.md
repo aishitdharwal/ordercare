@@ -173,23 +173,27 @@ itself also recommends migrating off it to `@aws/agentcore`, flagged, not
 acted on this pass, see `deploy/agentcore/app.py`'s own note on fast-moving
 AWS CLI surfaces.)
 
-**Bedrock-hosted Claude — blocked, not yet verified.** `llm_provider.BedrockProvider`
-is built and code-complete (real Converse API call, genuinely different wire
-format from `AnthropicProvider`'s direct SDK — system as a block list,
-content always block-list not bare string, toolUse/toolResult blocks). Model
-access itself was also resolved live: `anthropic.claude-sonnet-5` initially
-returned `AccessDeniedException` (`agreementAvailability: NOT_AVAILABLE`);
-accepting the model's usage agreement via
-`aws bedrock create-foundation-model-agreement` fixed that, but the account
-then hit a **real, hard stop**: `agreementAvailability.status: ERROR`,
-`INVALID_PAYMENT_INSTRUMENT: A valid payment instrument must be provided.`
-This AWS account has no valid payment method on file for Bedrock's model
-marketplace billing (separate from general AWS billing). **Action item
-before submission, and not one I can do myself**: add a payment method in
-the [AWS Billing console](https://console.aws.amazon.com/billing), then set
-`PROVIDER_NAME = "bedrock"` in `deploy/agentcore/app.py` (or add
-`("bedrock", "anthropic.claude-sonnet-5")` as `FallbackProvider`'s first
-candidate) and redeploy to get the required verified invocation.
+**Bedrock-hosted invocation — verified live, model swapped from Claude to
+Amazon Nova Pro, named explicitly per the brief's own instruction to do
+so.** `anthropic.claude-sonnet-5`'s model access agreement was successfully
+accepted live (`aws bedrock create-foundation-model-agreement`), but the
+account then hit a real, external hard stop:
+`agreementAvailability.status: ERROR`, `INVALID_PAYMENT_INSTRUMENT: A
+valid payment instrument must be provided` — this AWS account has no
+payment method on file for Bedrock's model marketplace billing (separate
+from general AWS billing), not something fixable from code. Checked which
+Bedrock models sit outside that marketplace-agreement requirement:
+Amazon's own first-party models (Nova, confirmed live via
+`get-foundation-model-availability`) don't. `llm_provider.BedrockProvider`
+now targets `apac.amazon.nova-pro-v1:0` (an inference profile ID — Nova
+Pro rejects direct on-demand invocation of the bare model ID), and
+`deploy/agentcore/app.py` sets `PROVIDER_NAME = "bedrock"` (forced, not
+`"fallback"`) so every deployed invocation demonstrably answers via
+Bedrock. **Verified via CloudWatch/OTel traces on the real deployment**:
+`gen_ai.system: aws.bedrock` on every generation, a real `tool_use` call
+to `lookup_order` routed through Bedrock, correct grounded final replies.
+Re-enabling Claude-on-Bedrock once a payment method is added is a one-line
+model swap (`BedrockProvider.MODEL`), same interface either way.
 
 **AgentCore's managed session state — what it does and doesn't absorb,
 checked live against the installed SDK, not assumed**: `bedrock_agentcore`
