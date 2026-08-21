@@ -95,7 +95,12 @@ class CachedRetriever:
         self.last_latency_ms: float = 0.0
         self.last_was_hit: bool = False
 
-    def retrieve(self, question: str, k: int = 3) -> list[dict]:
+    def retrieve(self, question: str, k: int = 2) -> list[dict]:
+        # Matches retriever.py/rds_retriever.py/kb_retriever.py's own
+        # TOP_K=2 default — a mismatched default here silently changed how
+        # many chunks got attached whenever a caller (harnessed_agent.py)
+        # omits k, found by noticing 3 docs attached where 2 were expected
+        # during KB migration verification.
         start = time.perf_counter()
         cached, similarity = self.cache.get(question)
         if cached is not None:

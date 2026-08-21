@@ -124,7 +124,11 @@ class TicketSession:
         self.last_trajectory: list[TrajectoryStep] = []
 
     def _tools(self) -> list:
-        if self.provider_name == "anthropic":
+        # BedrockProvider (llm_provider.py) reuses the Anthropic wire
+        # format for tool schemas — Converse's toolSpec.inputSchema.json is
+        # the same JSON Schema shape input_schema already is, only the
+        # wrapper differs, translated in BedrockProvider itself.
+        if self.provider_name in ("anthropic", "bedrock"):
             return self.mcp_client.anthropic_tools()
         return self.mcp_client.groq_tools()
 
