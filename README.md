@@ -89,7 +89,6 @@ Sample scenarios to try in one session (customer `cust_1001`):
 | `cost/ledger.py` | SQLite token/cost ledger, logged from every provider call. |
 | `cache/semantic_cache.py` | Embedding-similarity cache in front of retrieval, reusing whichever retriever's own embedding space. |
 | `deploy/kb_retriever.py` | Bedrock Knowledge Base-backed retriever — the Session 6 migration off `deploy/rds_retriever.py`. |
-| `docs/session5-autonomy-decision.md` | The Session 5 autonomy-decision write-up (Path B). |
 
 ## Evaluation
 
@@ -147,8 +146,7 @@ Builds on `assignment-2-fixed`. Branch: `assignment-3`.
 **Path B — single-agent justification**, no A2A handoff built. Full
 four-question walkthrough against ordercare's own tools and tickets (not
 the class example), plus a live-verified worked example of the one ticket
-type that reads like it needs billing on first pass and doesn't:
-[`docs/session5-autonomy-decision.md`](docs/session5-autonomy-decision.md).
+type that reads like it needs billing on first pass and doesn't.
 
 ## 2. AgentCore deployment
 
@@ -409,12 +407,10 @@ paraphrases scored 0.92-0.99 in testing, unrelated questions scored
 
 ## Defensible: the four required justifications
 
-1. **Session 5 path and why** — see §1 above and
-   [`docs/session5-autonomy-decision.md`](docs/session5-autonomy-decision.md)
-   in full; short version: no live traffic for a billing specialist in
-   this agent's actual ticket set, and the one ticket that looks like it
-   needs one is already resolved by the existing policy boundary + HITL
-   gate.
+1. **Session 5 path and why** — see §1 above; short version: no live
+   traffic for a billing specialist in this agent's actual ticket set,
+   and the one ticket that looks like it needs one is already resolved
+   by the existing policy boundary + HITL gate.
 2. **What HITL re-validation actually protects against** — the "Double
    Refund" bug (§5): two overlapping approval requests against the *same
    order* both reaching `EXECUTED` because nothing checked for an already-
