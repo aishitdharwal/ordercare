@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from dataclasses import dataclass, field
 
 from dotenv import load_dotenv
@@ -167,6 +168,7 @@ class BedrockProvider(Provider):
             for b in message["content"] if "toolUse" in b
         ]
         text = "".join(b["text"] for b in message["content"] if "text" in b)
+        text = re.sub(r"<thinking>.*?</thinking>\s*", "", text, flags=re.DOTALL).strip()
         stop_reason = "tool_use" if resp["stopReason"] == "tool_use" else "end"
         usage = resp.get("usage", {})
         return ModelResponse(
