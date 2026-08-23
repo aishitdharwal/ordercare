@@ -31,7 +31,19 @@ lead time — request that first, independent of everything else here).
 5. `agentcore dev` — local invocation endpoint. Test a real ticket
    (`{"customer_id": "cust_1001", "message": "..."}`) against it before touching real
    infrastructure — see `S6/invocation-scripts/`.
-6. `agentcore launch` — the real deploy, on real AWS infrastructure.
+6. `agentcore launch` — the real deploy, on real AWS infrastructure. **Must include
+   both required env vars, every time**, or the runtime's environment is silently
+   reset and the deploy crashes on first real invocation:
+   ```bash
+   agentcore launch --env BEDROCK_KB_ID=WQLJRONOGI --env ORDERCARE_LEDGER_PATH=/tmp/ledger.db
+   ```
+   Neither var is recorded in `.bedrock_agentcore.yaml` or any `.env` file — found
+   live during a Session 8 dry run: a plain `agentcore launch` wiped both, producing
+   two consecutive real bugs (`KeyError: BEDROCK_KB_ID` in `kb_retriever.py`, then
+   `sqlite3.OperationalError: unable to open database file` in `cost/ledger.py`,
+   whose own module docstring already documents the `/tmp`-only-writable constraint
+   this env var works around). `BEDROCK_KB_ID` is the KB created per
+   `kb_setup.md`; run `aws bedrock-agent list-knowledge-bases` if the ID's been lost.
 7. **Invoke it live** once up, confirm the response actually comes from Bedrock-hosted
    Claude, not a stub — check the model ID in the response/logs if AgentCore surfaces
    it, don't just trust that a reply came back.
