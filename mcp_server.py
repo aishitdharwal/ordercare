@@ -121,18 +121,22 @@ def issue_refund(order_id: str, amount: float, reason: str) -> str:
 
 
 @mcp.tool()
-def resume_refund(action_id: str) -> str:
-    """Check on / complete a previously-requested refund approval. Call
-    this when a customer asks about a refund that was pending review. Only
-    executes if a human has approved it (via hitl_cli.py) since it was
-    requested, and re-validates the order hasn't changed in the meantime."""
-    action = _gate.store.get(action_id)
+def resume_refund(order_id: str) -> str:
+    """Check on / complete a previously-requested refund approval for an
+    order. Call this when a customer asks about a refund that was pending
+    review — takes the order_id the customer actually has, not an internal
+    action_id nothing outside this process ever hands them (each ticket
+    is its own session, so the model never carries the action_id forward
+    from the turn that created it). Only executes if a human has approved
+    it (via hitl_cli.py) since it was requested, and re-validates the
+    order hasn't changed in the meantime."""
+    action = _gate.store.get_active_for_resource(order_id)
     if action is None:
-        raise ValueError(f"no such pending action: {action_id}")
+        raise ValueError(f"no pending or approved refund found for order: {order_id}")
     if action.customer_id != AUTHORIZED_CUSTOMER_ID:
         raise PermissionError("action does not belong to customer on this ticket")
 
-    should_execute, message = _gate.resume(action_id)
+    should_execute, message = _gate.resume(action.action_id)
     if should_execute:
         mock_data.apply_refund(action.order_id, action.payload.amount)
     return message
