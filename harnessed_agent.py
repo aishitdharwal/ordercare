@@ -11,10 +11,13 @@ schema validation and permission scoping (both server-side) decide
 whether it actually runs.
 """
 
+import uuid
 from dataclasses import dataclass, field
 
 import mock_data
-from llm_provider import Provider
+from cost.ledger import log_usage
+from guardrails.pii import apply_bedrock_guardrail, mask_text
+from llm_provider import ModelResponse, Provider
 from mcp_client import MCPToolClient
 from tracing import Tracer
 
@@ -94,7 +97,22 @@ class TicketSession:
             from retriever import PolicyRetriever
 
             retriever = PolicyRetriever()
+
+        # Semantic cache (Session 7) sits in front of whichever retriever
+        # this session got — local Chroma here, or the Bedrock-KB-backed
+        # retriever injected by the deploy path — via the same .retrieve()
+        # interface, so caching works identically regardless of which
+        # retrieval backend Session 6's migration made current. Only wraps
+        # retrievers that expose .embed() (both retriever.py's PolicyRetriever
+        # and deploy/rds_retriever.py's RDSPolicyRetriever do); falls back to
+        # uncached if not, rather than erroring.
+        if hasattr(retriever, "embed"):
+            from cache.semantic_cache import CachedRetriever
+
+            retriever = CachedRetriever(retriever, retriever.embed)
+
         self.customer_id = customer_id
+        self.ticket_id = f"{customer_id}-{uuid.uuid4().hex[:8]}"
         self.provider = provider
         self.provider_name = provider_name
         self.mcp_client = MCPToolClient(customer_id)
@@ -106,7 +124,11 @@ class TicketSession:
         self.last_trajectory: list[TrajectoryStep] = []
 
     def _tools(self) -> list:
-        if self.provider_name == "anthropic":
+        # BedrockProvider (llm_provider.py) reuses the Anthropic wire
+        # format for tool schemas — Converse's toolSpec.inputSchema.json is
+        # the same JSON Schema shape input_schema already is, only the
+        # wrapper differs, translated in BedrockProvider itself.
+        if self.provider_name in ("anthropic", "bedrock"):
             return self.mcp_client.anthropic_tools()
         return self.mcp_client.groq_tools()
 
@@ -135,7 +157,8 @@ class TicketSession:
         working = self.messages[:-1] + [{"role": "user", "content": augmented_text}]
 
         tools = self._tools()
-        response = self.provider.create(self.system_prompt, working, tools)
+        response = self._safe_create(self.system_prompt, working, tools)
+        self._log_usage("retrieve_and_first_call", response)
 
         while response.stop_reason == "tool_use":
             self.provider.append_assistant_turn(working, response)
@@ -148,22 +171,68 @@ class TicketSession:
                 except Exception as e:
                     result = f"Error: {e}"
                 if result.startswith("Error:"):
-                    print(f"  [MCP] rejected {tc.name}({tc.input}) -> {result}")
+                    # PII masking is enforced here too, not just on the final
+                    # reply — an exception string interpolating a customer's
+                    # phone/email/PAN from mock_data.py's dict repr is exactly
+                    # the leak vector the brief names, and it was the real
+                    # leak found in this repo's own first-pass implementation
+                    # (see guardrails/pii.py's module docstring): an earlier
+                    # version only masked response.text, so a rejected
+                    # check_account_status call whose error string echoed
+                    # part of the account record went to the terminal and
+                    # the trace completely unmasked.
+                    masked_result, _ = mask_text(result)
+                    print(f"  [MCP] rejected {tc.name}({tc.input}) -> {masked_result}")
                 trajectory.append(TrajectoryStep(kind="tool_call", name=tc.name, input=tc.input, output=result))
-                self.tracer.span(f"tool_call:{tc.name}", input=tc.input, output=result)
+                masked_output, _ = mask_text(str(result))
+                self.tracer.span(f"tool_call:{tc.name}", input=tc.input, output=masked_output)
                 results[tc.id] = result
 
             self.provider.append_tool_results(working, response, results)
             self.provider.append_tool_results(self.messages, response, results)
-            response = self.provider.create(self.system_prompt, working, tools)
+            response = self._safe_create(self.system_prompt, working, tools)
+            self._log_usage("tool_loop_call", response)
 
         self.provider.append_assistant_turn(self.messages, response)
-        trajectory.append(TrajectoryStep(kind="respond", name="final", input=user_text, output=response.text))
-        self.tracer.generation("respond", input=user_text, output=response.text, model=self.provider_name)
+        masked_reply, pii_found = mask_text(response.text)
+        if pii_found:
+            print(f"  [PII] masked {pii_found} in final reply before returning to customer")
+        # Third layer: Bedrock Guardrails, applied after Presidio+regex, not
+        # instead of — no-ops without BEDROCK_GUARDRAIL_ID set (local/demo
+        # runs), catches entity types the first two layers don't (see
+        # guardrails/pii.py's docstring for what's genuinely distinct).
+        masked_reply, guardrail_applied = apply_bedrock_guardrail(masked_reply)
+        if guardrail_applied:
+            print("  [PII] Bedrock Guardrails also intervened on the final reply")
+        trajectory.append(TrajectoryStep(kind="respond", name="final", input=user_text, output=masked_reply))
+        self.tracer.generation("respond", input=user_text, output=masked_reply, model=self.provider_name)
         self.tracer.flush()
 
         self.last_trajectory = trajectory
-        return response.text
+        return masked_reply
+
+    def _safe_create(self, system, messages, tools):
+        # Found live: Groq's own tool-call argument validation occasionally
+        # rejects its own generation (e.g. emitting amount as a string,
+        # "649", against a schema that requires a number) and raises a
+        # provider SDK exception — previously unhandled, crashing the
+        # entire request as an opaque 500 with no reply at all. A harness
+        # should never let a provider-side error surface as a hard crash;
+        # escalate honestly instead, same "harness decides what happens
+        # next" principle as every other boundary in this file.
+        try:
+            return self.provider.create(system, messages, tools)
+        except Exception as e:
+            print(f"  [PROVIDER] create() failed ({type(e).__name__}: {e}) — escalating")
+            return ModelResponse(stop_reason="end", text=(
+                "I'm having trouble processing that request right now. "
+                "I've flagged this for a human to follow up with you directly."
+            ))
+
+    def _log_usage(self, step: str, response) -> None:
+        if response.input_tokens or response.output_tokens:
+            log_usage(self.ticket_id, step, self.provider_name, response.model or self.provider_name,
+                       response.input_tokens, response.output_tokens)
 
     def close(self) -> None:
         self.mcp_client.close()

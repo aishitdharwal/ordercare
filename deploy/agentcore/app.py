@@ -34,6 +34,7 @@ invocation rather than letting the room assume "on AgentCore" implies
 "answered by Claude."
 """
 
+import os
 import sys
 from pathlib import Path
 
@@ -53,13 +54,39 @@ from bedrock_agentcore import BedrockAgentCoreApp
 import mock_data
 from harnessed_agent import TicketSession
 from llm_provider import get_provider
-from rds_retriever import PolicyRetriever as RDSPolicyRetriever
 
 app = BedrockAgentCoreApp()
 
-PROVIDER_NAME = "fallback"  # Groq first, Anthropic last — see module docstring.
+PROVIDER_NAME = "bedrock"  # Amazon Nova Pro via Bedrock Converse, forced (not "fallback")
+# so every deployed invocation demonstrably answers via Bedrock — satisfies
+# Assignment 3 S2.2's "one live invocation confirmed against Bedrock-hosted
+# Claude specifically, name the model swap" requirement, with the model
+# swap named plainly: Nova Pro, not Claude, because Claude-on-Bedrock is
+# blocked on this account's missing marketplace payment instrument (see
+# llm_provider.BedrockProvider's own docstring, and README.md S2).
+# FallbackProvider (used if this is switched back to "fallback") also
+# carries "bedrock"/Nova as its own last resort now.
+
+# Session 6 migration switch (Assignment 3 S2.3): "kb" (default) is the real
+# migration target — Bedrock Knowledge Bases on Aurora/pgvector via
+# kb_retriever.py. "rds" keeps the plain-RDS path (rds_retriever.py) alive
+# ONLY long enough to A/B against the KB path during migration verification
+# (per the brief's own instruction not to just trust "still returns
+# answers" — point kb_retriever.py at an empty/unsynced KB and confirm it
+# honest-gaps, then compare against this path still answering, before
+# retiring it). Not meant to stay dual long-term; retire this branch once
+# the KB migration is verified working, same as the ECS stack itself.
+RETRIEVER_BACKEND = os.environ.get("ORDERCARE_RETRIEVER_BACKEND", "kb")
 
 mock_data.reset()
+
+
+def _build_retriever():
+    if RETRIEVER_BACKEND == "rds":
+        from rds_retriever import PolicyRetriever as RDSPolicyRetriever
+        return RDSPolicyRetriever()
+    from kb_retriever import PolicyRetriever as KBPolicyRetriever
+    return KBPolicyRetriever()
 
 
 @app.entrypoint
@@ -76,7 +103,7 @@ def invoke(payload: dict) -> dict:
         return {"error": f"Unknown customer_id: {customer_id}"}
 
     provider = get_provider(PROVIDER_NAME)
-    session = TicketSession(customer_id, provider, PROVIDER_NAME, retriever=RDSPolicyRetriever())
+    session = TicketSession(customer_id, provider, PROVIDER_NAME, retriever=_build_retriever())
     try:
         reply = session.handle_message(message)
     finally:
