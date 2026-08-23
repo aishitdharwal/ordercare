@@ -76,7 +76,12 @@ def main() -> None:
 
     if args.command == "approve":
         action = gate.resolve(args.action_id, approved=True, resolved_by=args.by)
-        print(f"Approved {action.action_id} — call `python hitl_cli.py resume {action.action_id}` to execute.")
+        if args.backend == "dynamodb":
+            print(f"Approved {action.action_id} — trigger the deployed agent's resume_refund tool "
+                  f"to execute, e.g.:\n  agentcore invoke '{{\"customer_id\": \"{action.customer_id}\", "
+                  f"\"message\": \"did my refund get approved?\"}}'")
+        else:
+            print(f"Approved {action.action_id} — call `python hitl_cli.py resume {action.action_id}` to execute.")
         return
 
     if args.command == "reject":
