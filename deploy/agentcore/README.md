@@ -32,17 +32,25 @@ lead time — request that first, independent of everything else here).
    (`{"customer_id": "cust_1001", "message": "..."}`) against it before touching real
    infrastructure — see `S6/invocation-scripts/`.
 6. `agentcore launch` — the real deploy, on real AWS infrastructure. **Must include
-   both required env vars, every time**, or the runtime's environment is silently
-   reset and the deploy crashes on first real invocation:
+   all three required env vars, every time**, or the runtime's environment is
+   silently reset and the deploy crashes on first real invocation:
    ```bash
-   agentcore launch --env BEDROCK_KB_ID=WQLJRONOGI --env ORDERCARE_LEDGER_PATH=/tmp/ledger.db
+   agentcore launch --env BEDROCK_KB_ID=WQLJRONOGI --env ORDERCARE_LEDGER_PATH=/tmp/ledger.db --env ORDERCARE_HITL_BACKEND=dynamodb
    ```
-   Neither var is recorded in `.bedrock_agentcore.yaml` or any `.env` file — found
-   live during a Session 8 dry run: a plain `agentcore launch` wiped both, producing
-   two consecutive real bugs (`KeyError: BEDROCK_KB_ID` in `kb_retriever.py`, then
-   `sqlite3.OperationalError: unable to open database file` in `cost/ledger.py`,
-   whose own module docstring already documents the `/tmp`-only-writable constraint
-   this env var works around). `BEDROCK_KB_ID` is the KB created per
+   None of these are recorded in `.bedrock_agentcore.yaml` or any `.env` file —
+   found live during a Session 8 dry run: a plain `agentcore launch` wiped all
+   three, producing three consecutive real bugs across two separate launches:
+   `KeyError: BEDROCK_KB_ID` in `kb_retriever.py`; `sqlite3.OperationalError:
+   unable to open database file` in `cost/ledger.py` (its own docstring already
+   documents the `/tmp`-only-writable constraint this works around); and, worst,
+   `issue_refund` silently failing with `PermissionError: /app/.hitl_store.json`
+   while the agent's reply to the customer confidently claimed the refund was
+   queued for approval — a real hallucinated-success case on the one irreversible
+   action this whole system takes. Without `ORDERCARE_HITL_BACKEND=dynamodb`, the
+   server falls back to a local JSON store that "provably can't work" inside the
+   container per `mcp_server.py`'s own comment (no external process, e.g.
+   `hitl_cli.py`, can reach it — not even `/tmp`, since a human approving it runs
+   in a completely separate process). `BEDROCK_KB_ID` is the KB created per
    `kb_setup.md`; run `aws bedrock-agent list-knowledge-bases` if the ID's been lost.
 7. **Invoke it live** once up, confirm the response actually comes from Bedrock-hosted
    Claude, not a stub — check the model ID in the response/logs if AgentCore surfaces
