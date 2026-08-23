@@ -39,11 +39,33 @@ the same order_id. Reproduced with this exact sequence:
   4. The same or a different human, working through their queue, approves
      action_id_2 -> nothing stopped it, ord_5004 gets refunded a second time.
 
-Fix: request_approval() now checks get_active_for_resource(order_id) first
-and refuses to create a second PENDING/APPROVED action for an order that
-already has one live — this is the "correlate by resource, not by ticket"
-requirement from the brief, made concrete. See test_double_refund() in this
-module's own __main__ block for the reproduction, now asserting it's blocked.
+Fix, first pass: request_approval() now checks get_active_for_resource(order_id)
+first and refuses to create a second PENDING/APPROVED action for an order that
+already has one live — the "correlate by resource, not by ticket" requirement
+from the brief, made concrete.
+
+--- Second bug found and fixed: the same thing, across sessions -----------
+
+The first fix only blocked a duplicate while the original request was still
+PENDING or APPROVED. Found live, against the real deployed agent: request a
+refund on an order in one session, let it execute (status EXECUTED), then
+request a refund on the SAME order again in a LATER, separate session — the
+duplicate check found nothing "active" (EXECUTED wasn't in the checked set)
+and happily created a fresh PENDING approval. guardrails/policy.py's own
+check_refund_authorization() has an order.get("refunded") check that should
+catch this, but that flag lives in mock_data, which resets fresh on every new
+mcp_server.py subprocess (every new ticket) — so it only ever protects within
+one session, never across the separate sessions a real repeat customer
+contact (or a second live demo run) actually produces.
+
+Fix: get_active_for_resource() in both ApprovalStore implementations now also
+treats a prior EXECUTED record for the order as active, not just
+PENDING/APPROVED — the durable DynamoDB-backed check catches what the
+ephemeral mock_data flag can't. Not yet fixed as of this pass: the same gap
+still exists for auto-approved (under-threshold) refunds, which never go
+through this module at all and rely solely on that same ephemeral
+mock_data flag — worth the identical fix if a future pass touches
+guardrails/policy.py.
 
 --- Re-validation on resume -----------------------------------------------
 
@@ -148,7 +170,7 @@ class JSONFileApprovalStore(ApprovalStore):
     def get_active_for_resource(self, order_id: str) -> PendingAction | None:
         data = self._read_all()
         for raw in data.values():
-            if raw["order_id"] == order_id and raw["status"] in ("pending", "approved"):
+            if raw["order_id"] == order_id and raw["status"] in ("pending", "approved", "executed"):
                 return PendingAction.model_validate(raw)
         return None
 
@@ -224,9 +246,11 @@ class DynamoDBApprovalStore(ApprovalStore):
 
     def get_active_for_resource(self, order_id: str) -> PendingAction | None:
         resp = self._table.scan(
-            FilterExpression="order_id = :oid AND (#s = :pending OR #s = :approved)",
+            FilterExpression="order_id = :oid AND (#s = :pending OR #s = :approved OR #s = :executed)",
             ExpressionAttributeNames={"#s": "status"},
-            ExpressionAttributeValues={":oid": order_id, ":pending": "pending", ":approved": "approved"},
+            ExpressionAttributeValues={
+                ":oid": order_id, ":pending": "pending", ":approved": "approved", ":executed": "executed",
+            },
         )
         items = resp.get("Items", [])
         return self._from_dynamo_item(items[0]) if items else None
