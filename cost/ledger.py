@@ -30,6 +30,22 @@ from pathlib import Path
 # open database file" writing next to this module. ORDERCARE_LEDGER_PATH
 # lets the deploy path point this at /tmp; local runs (demo_cli.py, eval)
 # keep the old next-to-this-file default, unaffected.
+#
+# Known, unresolved gap, found live doing a Session 8 dry run: this only
+# fixes the CRASH, not the deeper problem. /tmp inside an AgentCore
+# container is still not reachable from any external process once the
+# invocation ends -- there's no way to `cat` or query a file inside a
+# managed serverless container from a laptop. So report() / running this
+# module directly against ORDERCARE_LEDGER_PATH's default will show real
+# rows for local runs (demo_cli.py, eval) but $0 / 0 tokens for the
+# deployed agent, no matter how much real traffic hit it -- the write
+# succeeds, the read from outside the container just isn't possible.
+# Same class of bug hitl/approval_gate.py's own docstring documents
+# fixing for the approval store (a local file, even redirected to /tmp,
+# "provably can't work" once mcp_server.py runs inside the container) --
+# that fix moved to DynamoDB; this file was never given the equivalent
+# fix. Until it is, treat any cost number shown by running this module
+# locally as local-dev-only, never as the deployed agent's real spend.
 DB_PATH = Path(os.environ.get("ORDERCARE_LEDGER_PATH", str(Path(__file__).parent / "ledger.db")))
 
 # USD per 1M tokens, (input, output). Update if llm_provider.py's MODEL
