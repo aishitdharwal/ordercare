@@ -74,7 +74,8 @@ def lookup_order(order_id: str) -> dict:
 
 @mcp.tool()
 def check_account_status(customer_id: str) -> dict:
-    """Look up an account's standing and order history by customer ID."""
+    """Look up an account's standing, order history, and contact info on
+    file (phone/email) by customer ID."""
     if customer_id != AUTHORIZED_CUSTOMER_ID:
         raise PermissionError(
             f"customer {customer_id} does not match the customer on this ticket"
